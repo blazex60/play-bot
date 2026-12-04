@@ -670,7 +670,7 @@ export class GuildPlayer {
     // Codex review (PR #43, round 4): prefer a fresh evaluation of this
     // exact pair over the generic stub, same reasoning as #playNextMixer's
     // own gapless log site.
-    const evaluated = this.#transitions.takeMatchingEvaluatedTransition(current, next, entrySec);
+    const evaluated = this.#transitions.takeMatchingEvaluatedTransition(current, next, entrySec, tempoRatio);
     if (evaluated) {
       this.#logTransitionPlanFn(evaluated);
     } else {

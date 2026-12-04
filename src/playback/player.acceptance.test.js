@@ -1260,6 +1260,7 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
     'test invariant: expected the fixture\'s BPM mismatch to require a tempo filter',
   );
 
+  const logCalls = [];
   const { player, queue } = makePlayer({
     trackDuration: 8,
     track: createTrack({ title: 'Track A', webpageUrl: 'https://example.com/a', duration: 8, videoId: 'vid-a' }),
@@ -1271,6 +1272,7 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
       if (track.videoId === 'vid-b') source.tempoHonored = false;
       return source;
     },
+    logTransitionPlanFn: (report) => logCalls.push(report),
   });
   queue.add(createTrack({ title: 'Track B', webpageUrl: 'https://example.com/b', duration: 8, videoId: 'vid-b' }));
 
@@ -1286,6 +1288,10 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
     'crossfade',
     'expected the zero-entry beatmix to still downgrade out of bar-envelope mode once its tempo filter went unhonored',
   );
+  // The logged incoming tempo must be what was actually played (unstretched),
+  // not the planned beatmix's stretch ratio.
+  assert.equal(logCalls.length, 1);
+  assert.equal(logCalls[0].tempo.incomingRatio, 1);
 
   await player.stop();
 });
