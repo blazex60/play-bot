@@ -1550,6 +1550,14 @@ Stem/EQ Automation
 - [x] 既存の fallback ladder / 実際に選ばれる transition mode / フェード曲線は無変更（`bun run test:server` で Phase 6-8 の既存テストが1件も変わらず通過）
 - [ ] 実音源・実運用セッションでの「ログだけで全 transition の理由を説明できる」検証（上記未決事項参照 — このエージェント環境では実施不可）
 
+### 追記: 聴感評価に向けた構造化ログ（`playback.mix_plan`）
+
+聴感評価で「聴いたつなぎ」と「ログ」を照らし合わせるために、遷移ごとのレポートを構造化ログにも出すようにした。再生の判定・挙動は変えていない。
+
+- `logTransitionPlan()` / `logGaplessTransition()` は、`MIX_DEBUG` に関係なく `event: 'playback.mix_plan'` を `getLogger('mixPlan')` へ 1 行の JSON で出す。`[MIX PLAN]` のテキストブロックは console にしか出ず、docker のログ（10MB × 3）が回ると消えるため、`LOG_DIR` の 7 日保持のファイルに残る経路を足した。`[MIX PLAN]` テキストブロックは従来どおり `MIX_DEBUG=true` のときだけ出る。
+- 追加した項目: `guildId`、前後の曲の `videoId`、`analysis`（出ていく曲の末尾と入ってくる曲の冒頭の BPM・拍と小節の頭の信頼度・拍の検出元・ボーカル信頼度。切り替えで使う側だけ）、`tempo`（出ていく曲と入ってくる曲のテンポ比）、`mixZone`（小節数・1 小節の秒数・Phase 9G のイベントを「つなぎ開始から何秒」に換算した一覧。`events` を持たない beatmix は `eq.swapBar` から bass-swap だけを出す）。
+- 計画後に別の方式へ落ちた遷移（`downgradedFrom` あり）は、計画した方式の小節イベントが実際には鳴っていないので `mixZone: null` にする。
+
 ## 実装ノート (Phase 9B)
 
 §4 の Stem Prefetch を実装した。§4.1 が説明する問題（stem 分離が遷移直前まで間に合わない）そのものの解決手段——B（next）を HIGH、C（next+1）を LOW 優先度で先読みする——を配線した。§5（Phase 9C: 専用 pausable キューへの分離）には一切手を付けていない。transition mode の選択ロジック（Phase 9D の対象）も無変更 — 本 PR が変えるのは「`getCachedStems()` がいつ HIT を返すようになるか」だけで、「どの mode が選ばれるか」の判定には触れていない。

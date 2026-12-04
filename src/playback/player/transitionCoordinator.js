@@ -697,6 +697,7 @@ export class TransitionCoordinator {
         // further down — same instance field, same tick, nothing mutates
         // it in between.
         outgoingTempoRatio: this.sessionTempo.tempoRatio ?? 1,
+        guildId: this.#guildId ?? null,
       });
       // Codex review (PR #43, round 8): several awaits above
       // (#getCachedAnalysis() x2, #probeTempoBackendFn(), the stem-cache

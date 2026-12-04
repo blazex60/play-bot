@@ -14,6 +14,7 @@ import { FRAME_BYTES } from '../audio/fade.js';
 import { PcmSource } from '../audio/pcmSource.js';
 import { ANALYSIS_VERSION } from '../audio/trackAnalysis.js';
 import { planBeatSyncedTransition } from '../audio/beatmixTransition.js';
+import { toStructuredMixPlan } from '../audio/transitionLog.js';
 import { createAnalysisQueue } from '../audio/analysisQueue.js';
 import {
   configureSettingsPathForTest,
@@ -1575,6 +1576,12 @@ test('acceptance (mixer): TRACK loop mode\'s stem-mix -> bestNonStemPlan downgra
     `test invariant: expected the report to record a downgrade away from stem-mix, got downgradedFrom=${report.downgradedFrom}`);
   assert.equal(report.exit.sec, 8.1,
     `expected the report's exit to be refreshed to bestNonStemPlan's own exit (8.1), not left describing the original stem-mix plan's exit (1.0), got ${report.exit.sec}`);
+  // The structured mix_plan log carries the guild and both video ids, and
+  // drops the planned stem-mix's bar automation since it never played.
+  const structured = toStructuredMixPlan(report);
+  assert.equal(structured.guildId, 'guild-1');
+  assert.equal(structured.from.videoId, 'vid-a');
+  assert.equal(structured.mixZone, null);
 
   await player.stop();
 });

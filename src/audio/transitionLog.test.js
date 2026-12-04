@@ -5,6 +5,9 @@ import {
   formatTransitionPlanLog,
   logTransitionPlan,
   logGaplessTransition,
+  mixZoneInfo,
+  analysisInfo,
+  toStructuredMixPlan,
 } from './transitionLog.js';
 import { getTransitionMetrics, resetTransitionMetrics } from './transitionMetrics.js';
 
@@ -579,4 +582,115 @@ test('logTransitionPlan stays silent by default (MIX_DEBUG unset) but still reco
     if (previous === undefined) delete process.env.MIX_DEBUG;
     else process.env.MIX_DEBUG = previous;
   }
+});
+
+// --- structured playback.mix_plan log ------------------------------------
+
+function captureLogger() {
+  const entries = [];
+  return { entries, logger: { info: (obj, msg) => entries.push({ obj, msg }) } };
+}
+
+test('buildTransitionPlanReport: carries ids, side analysis, tempo ratios and the mix zone schedule', () => {
+  const plan = {
+    ...stemMixPlan({ bars: 8, fadeSec: 16, confidence: 0.91 }),
+    targetBpm: 120,
+    incoming: { entrySec: 0, entryBarIndex: 0, tempoRatio: 1.03 },
+    events: [
+      { bar: 0, action: 'incoming-instrumental-start' },
+      { bar: 4, action: 'bass-swap' },
+      { bar: 6.25, action: 'outgoing-vocal-release' },
+    ],
+  };
+  const report = buildTransitionPlanReport({
+    outgoingTrack: { title: 'Song A', videoId: 'vid-a' },
+    incomingTrack: { title: 'Song B', videoId: 'vid-b' },
+    outgoingAnalysis: {
+      tailBpm: 128, bpm: 127, tailBeatConfidence: 0.9, beatSource: 'beat-this', vocalConfidence: 0.85,
+      downbeatGrid: { confidence: 0.5, tail: { confidence: 0.8 } },
+    },
+    incomingAnalysis: { headBpm: 124, beatConfidence: 0.4, downbeatGrid: { confidence: 0.6 }, beatSource: 'aubio' },
+    candidates: { beatmix: rejected(['x']), stemMix: toCandidate('stem-mix', plan), phraseCrossfade: rejected(['x']) },
+    stemCacheAttempted: true,
+    outgoingStemsCached: true,
+    incomingStemsCached: true,
+    plannedMode: 'stem-mix',
+    selectedPlan: plan,
+    outgoingTempoRatio: 0.98,
+    guildId: 'guild-1',
+  });
+
+  assert.equal(report.fromVideoId, 'vid-a');
+  assert.equal(report.toVideoId, 'vid-b');
+  assert.equal(report.guildId, 'guild-1');
+  assert.deepEqual(report.tempo, { outgoingRatio: 0.98, incomingRatio: 1.03 });
+  // Only the outgoing tail and incoming head matter for a transition.
+  assert.deepEqual(report.analysis.outgoingTail, {
+    bpm: 128, beatConfidence: 0.9, downbeatConfidence: 0.8, beatSource: 'beat-this', vocalConfidence: 0.85,
+  });
+  // Missing per-side values fall back to the track-wide ones, same as the planner.
+  assert.deepEqual(report.analysis.incomingHead, {
+    bpm: 124, beatConfidence: 0.4, downbeatConfidence: 0.6, beatSource: 'aubio', vocalConfidence: null,
+  });
+  // 120 BPM, 4/4 -> 2s per bar; event seconds count from the mix start.
+  assert.deepEqual(report.mixZone, {
+    bars: 8,
+    barSec: 2,
+    events: [
+      { action: 'incoming-instrumental-start', bar: 0, sec: 0 },
+      { action: 'bass-swap', bar: 4, sec: 8 },
+      { action: 'outgoing-vocal-release', bar: 6.25, sec: 12.5 },
+    ],
+  });
+});
+
+test('mixZoneInfo: a beatmix plan without an events array still reports its bass swap', () => {
+  const plan = { ...beatmixPlan({ bars: 8 }), targetBpm: 120, eq: { swapBar: 4 } };
+  assert.deepEqual(mixZoneInfo(plan).events, [{ action: 'bass-swap', bar: 4, sec: 8 }]);
+});
+
+test('mixZoneInfo: plans without a bar clock report null', () => {
+  assert.equal(mixZoneInfo({ mode: 'crossfade', fadeSec: 6 }), null);
+  assert.equal(mixZoneInfo(phraseCrossfadePlan()), null);
+  assert.equal(mixZoneInfo(null), null);
+});
+
+test('analysisInfo: missing analyses are null, not fabricated', () => {
+  assert.deepEqual(analysisInfo(null, undefined), { outgoingTail: null, incomingHead: null });
+});
+
+test('logTransitionPlan writes a structured playback.mix_plan entry even with debug off', () => {
+  const { entries, logger } = captureLogger();
+  const report = {
+    from: 'Song A', to: 'Song B', fromVideoId: 'vid-a', toVideoId: 'vid-b', guildId: 'g',
+    selected: 'stem-mix', downgradedFrom: null, candidates: {}, stemCache: { outgoing: 'hit', incoming: 'hit' },
+    exit: null, entry: null, analysis: null, tempo: null, mixZone: { bars: 8, barSec: 2, events: [] },
+  };
+  logTransitionPlan(report, { debug: false, logger: { log: () => assert.fail('console block must stay off') }, structuredLogger: logger });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].obj.event, 'playback.mix_plan');
+  assert.deepEqual(entries[0].obj.from, { title: 'Song A', videoId: 'vid-a' });
+  assert.deepEqual(entries[0].obj.mixZone, { bars: 8, barSec: 2, events: [] });
+});
+
+test('toStructuredMixPlan: a downgraded transition drops the planned mix zone', () => {
+  const structured = toStructuredMixPlan({
+    selected: 'crossfade', downgradedFrom: 'stem-mix', mixZone: { bars: 8, barSec: 2, events: [] },
+  });
+  assert.equal(structured.selected, 'crossfade');
+  assert.equal(structured.downgradedFrom, 'stem-mix');
+  assert.equal(structured.mixZone, null);
+});
+
+test('logGaplessTransition writes a structured entry with its kind and ids', () => {
+  const { entries, logger } = captureLogger();
+  logGaplessTransition(
+    { outgoingTrack: { title: 'A', videoId: 'vid-a' }, incomingTrack: { title: 'B', videoId: 'vid-b' }, guildId: 'g' },
+    { debug: false, kind: 'snap-handoff', structuredLogger: logger },
+  );
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].obj.selected, 'gapless');
+  assert.equal(entries[0].obj.gaplessKind, 'snap-handoff');
+  assert.equal(entries[0].obj.guildId, 'g');
+  assert.deepEqual(entries[0].obj.to, { title: 'B', videoId: 'vid-b' });
 });

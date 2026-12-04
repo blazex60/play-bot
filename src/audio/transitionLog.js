@@ -1,4 +1,13 @@
 import { recordTransition } from './transitionMetrics.js';
+import { sideBeatConfidence, sideDownbeatConfidence } from './beatmixTransition.js';
+import { getLogger } from '../logging/appLogger.js';
+
+// Structured (JSON) sink for the per-transition report. Unlike the
+// MIX_DEBUG `[MIX PLAN]` text block (console only), this always goes to the
+// app logger, so it lands in LOG_DIR's rotated files and survives docker's
+// own log rotation — the listening evaluation matches these entries to what
+// was heard, by time.
+const mixPlanLog = getLogger('mixPlan');
 
 /**
  * Phase 9A (docs/mix-transition-phase9.md §3): transition observability.
@@ -94,6 +103,7 @@ export function buildTransitionPlanReport({
   // same way #maybeStartCrossfade()'s own compensateDurationSec() call
   // does — 1 (no stretch) when the caller doesn't pass one.
   outgoingTempoRatio = 1,
+  guildId = null,
 }) {
   const beatmix = candidateToReportShape(candidates.beatmix);
   const phraseCrossfade = candidateToReportShape(candidates.phraseCrossfade);
@@ -118,12 +128,98 @@ export function buildTransitionPlanReport({
   return {
     from: outgoingTrack?.title ?? null,
     to: incomingTrack?.title ?? null,
+    fromVideoId: outgoingTrack?.videoId ?? null,
+    toVideoId: incomingTrack?.videoId ?? null,
+    guildId,
     selected: plannedMode,
     downgradedFrom: null,
     candidates: { beatmix, stemMix, phraseCrossfade },
     stemCache,
     exit,
     entry,
+    analysis: analysisInfo(outgoingAnalysis, incomingAnalysis),
+    tempo: {
+      outgoingRatio: Number.isFinite(outgoingTempoRatio) ? outgoingTempoRatio : null,
+      incomingRatio: finiteOrNull(selectedPlan?.incoming?.tempoRatio),
+    },
+    mixZone: mixZoneInfo(selectedPlan),
+  };
+}
+
+function finiteOrNull(n) {
+  return Number.isFinite(n) ? n : null;
+}
+
+function round(n, digits = 3) {
+  return Number.isFinite(n) ? Number(n.toFixed(digits)) : null;
+}
+
+/**
+ * The analysis numbers a transition decision actually depends on: only the
+ * outgoing tail and the incoming head are used for beat/downbeat
+ * confidence (beatmixTransition.js's sideBeatConfidence()), so those are
+ * the sides reported. `beatSource` tells Beat This! from the aubio fallback.
+ */
+export function analysisInfo(outgoingAnalysis, incomingAnalysis) {
+  const side = (analysis, which) => {
+    if (!analysis) return null;
+    return {
+      bpm: finiteOrNull(which === 'tail' ? (analysis.tailBpm ?? analysis.bpm) : (analysis.headBpm ?? analysis.bpm)),
+      beatConfidence: round(sideBeatConfidence(analysis, which)),
+      downbeatConfidence: round(sideDownbeatConfidence(analysis, which)),
+      beatSource: analysis.beatSource ?? null,
+      vocalConfidence: finiteOrNull(analysis.vocalConfidence),
+    };
+  };
+  return { outgoingTail: side(outgoingAnalysis, 'tail'), incomingHead: side(incomingAnalysis, 'head') };
+}
+
+/**
+ * Phase 9G's bar-timestamped events, also converted to seconds from the
+ * start of the mix zone (playback domain, i.e. what a listener hears), so a
+ * note like "the bass got muddy ~12s into the transition" can be matched to
+ * the automation step scheduled there. Plans without a bar clock (legacy
+ * crossfade/tail-fade/simple-fade) report null.
+ */
+export function mixZoneInfo(plan) {
+  if (!plan) return null;
+  const beatsPerBar = plan.sync?.beatsPerBar;
+  const barSec = Number.isFinite(beatsPerBar) && plan.targetBpm > 0
+    ? (60 / plan.targetBpm) * beatsPerBar
+    : null;
+  if (!(barSec > 0)) return null;
+  let events = Array.isArray(plan.events) ? plan.events : [];
+  if (!events.length && Number.isFinite(plan.eq?.swapBar)) {
+    events = [{ bar: plan.eq.swapBar, action: 'bass-swap' }];
+  }
+  return {
+    bars: plan.sync?.bars ?? null,
+    barSec: round(barSec),
+    events: events.map((e) => ({ action: e.action, bar: round(e.bar), sec: round(e.bar * barSec, 2) })),
+  };
+}
+
+/**
+ * The JSON shape written to the structured log. A downgraded transition
+ * (TRACK loop / unhonored seek / hard handoff) no longer runs the planned
+ * mode's bar automation, so its mixZone is dropped rather than reported as
+ * if it had played.
+ */
+export function toStructuredMixPlan(report) {
+  return {
+    event: 'playback.mix_plan',
+    guildId: report.guildId ?? null,
+    from: { title: report.from ?? null, videoId: report.fromVideoId ?? null },
+    to: { title: report.to ?? null, videoId: report.toVideoId ?? null },
+    selected: report.selected ?? null,
+    downgradedFrom: report.downgradedFrom ?? null,
+    candidates: report.candidates ?? null,
+    stemCache: report.stemCache ?? null,
+    exit: report.exit ?? null,
+    entry: report.entry ?? null,
+    analysis: report.analysis ?? null,
+    tempo: report.tempo ?? null,
+    mixZone: report.downgradedFrom ? null : (report.mixZone ?? null),
   };
 }
 
@@ -254,8 +350,9 @@ export function formatTransitionPlanLog(report) {
  *   `.downgradedFrom` finalized by the caller.
  * @param {{ debug?: boolean, logger?: { log: Function } }} [options]
  */
-export function logTransitionPlan(report, { debug = process.env.MIX_DEBUG === 'true', logger = console } = {}) {
+export function logTransitionPlan(report, { debug = process.env.MIX_DEBUG === 'true', logger = console, structuredLogger = mixPlanLog } = {}) {
   recordTransition({ selected: report.selected, stemCache: report.stemCache });
+  structuredLogger.info(toStructuredMixPlan(report), 'つなぎを開始');
   if (!debug) return;
   logger.log(formatTransitionPlanLog(report));
 }
@@ -279,8 +376,24 @@ export function logTransitionPlan(report, { debug = process.env.MIX_DEBUG === 't
  *   fallback (no prepared source existed, or it was rejected). Defaults to
  *   'hard-handoff' since that is the more general/common case.
  */
-export function logGaplessTransition({ outgoingTrack, incomingTrack } = {}, { debug = process.env.MIX_DEBUG === 'true', logger = console, kind = 'hard-handoff' } = {}) {
+export function logGaplessTransition({ outgoingTrack, incomingTrack, guildId = null } = {}, { debug = process.env.MIX_DEBUG === 'true', logger = console, kind = 'hard-handoff', structuredLogger = mixPlanLog } = {}) {
   recordTransition({ selected: 'gapless', stemCache: {} });
+  structuredLogger.info({
+    event: 'playback.mix_plan',
+    guildId,
+    from: { title: outgoingTrack?.title ?? null, videoId: outgoingTrack?.videoId ?? null },
+    to: { title: incomingTrack?.title ?? null, videoId: incomingTrack?.videoId ?? null },
+    selected: 'gapless',
+    gaplessKind: kind,
+    downgradedFrom: null,
+    candidates: null,
+    stemCache: null,
+    exit: null,
+    entry: null,
+    analysis: null,
+    tempo: null,
+    mixZone: null,
+  }, 'つなぎなしで次の曲へ');
   if (!debug) return;
   const description = kind === 'snap-handoff'
     ? '(natural snap handoff — a prepared incoming source won the race to EOF; no candidate evaluation, no crossfade plan)'

@@ -566,7 +566,7 @@ export class GuildPlayer {
       if (evaluated) {
         this.#logTransitionPlanFn(evaluated);
       } else {
-        this.#logGaplessTransitionFn({ outgoingTrack: gaplessFrom, incomingTrack: track });
+        this.#logGaplessTransitionFn({ outgoingTrack: gaplessFrom, incomingTrack: track, guildId: this.#guildId });
       }
     }
     this.#transitions.resetSessionTempoFor(track);
@@ -674,7 +674,7 @@ export class GuildPlayer {
     if (evaluated) {
       this.#logTransitionPlanFn(evaluated);
     } else {
-      this.#logGaplessTransitionFn({ outgoingTrack: current, incomingTrack: next }, { kind: 'snap-handoff' });
+      this.#logGaplessTransitionFn({ outgoingTrack: current, incomingTrack: next, guildId: this.#guildId }, { kind: 'snap-handoff' });
     }
 
     this.#sourcePreparer.takePreparedIncomingEntry();
