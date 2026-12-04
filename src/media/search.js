@@ -214,5 +214,10 @@ export function resolveAudioStream(url, { startSec = 0 } = {}) {
     }
     log.info({ event: 'media.ytdlp.stream_closed', ...fields }, 'yt-dlp ストリームが終了');
   });
+  // Destroying stdout alone does not stop a yt-dlp blocked on network I/O;
+  // PcmSource calls input.kill() on teardown (skip, stop, stream reconnect).
+  proc.stdout.kill = () => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+  };
   return proc.stdout;
 }

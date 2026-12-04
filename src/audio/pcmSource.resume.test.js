@@ -24,7 +24,10 @@ function harness() {
   const segments = [];
   const resolveAudioStreamFn = (url, { startSec }) => {
     const input = new PassThrough();
-    segments.push({ url, startSec, input, proc: null });
+    const seg = { url, startSec, input, proc: null, downloaderKilled: false };
+    // resolveAudioStream exposes kill() to stop yt-dlp itself.
+    input.kill = () => { seg.downloaderKilled = true; };
+    segments.push(seg);
     return input;
   };
   const spawnFn = () => {
@@ -171,6 +174,7 @@ test('a segment that stops delivering while the consumer wants audio is treated 
   await waitFor(() => h.segments.length === 2);
   assert.equal(h.segments[1].startSec, 0.5);
   assert.equal(h.segments[0].proc.killed, true);
+  assert.equal(h.segments[0].downloaderKilled, true);
   source.destroy();
 });
 
