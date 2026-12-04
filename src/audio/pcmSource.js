@@ -241,6 +241,7 @@ export class PcmSource extends EventEmitter {
       startSec: segmentStartSec,
       startedAt: Date.now(),
       gotData: false,
+      bytes: 0,
       stderrTail: '',
     };
     st.segment = seg;
@@ -273,19 +274,20 @@ export class PcmSource extends EventEmitter {
 
     proc.stdout.on('data', (data) => {
       if (!isCurrent()) return;
-      if (!seg.gotData) {
-        seg.gotData = true;
-        if (this.#reconnecting) {
-          this.#reconnecting = false;
-          log.info({
-            event: 'audio.stream.resumed',
-            ...this.#streamLogFields(),
-            segmentStartSec: round1(seg.startSec),
-            firstDataMs: Date.now() - seg.startedAt,
-          }, 'ストリームの再接続に成功');
-        }
-      }
+      seg.gotData = true;
+      seg.bytes += data.length;
       st.producedBytes += data.length;
+      // Keep the mixer's protection until the new segment has delivered a
+      // whole frame: pipe chunks need not align with 20 ms frames.
+      if (this.#reconnecting && seg.bytes >= FRAME_BYTES) {
+        this.#reconnecting = false;
+        log.info({
+          event: 'audio.stream.resumed',
+          ...this.#streamLogFields(),
+          segmentStartSec: round1(seg.startSec),
+          firstDataMs: Date.now() - seg.startedAt,
+        }, 'ストリームの再接続に成功');
+      }
       this.#appendFromStdout(proc.stdout, data);
     });
     proc.stdout.on('end', () => {

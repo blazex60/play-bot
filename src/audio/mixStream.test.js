@@ -1606,8 +1606,15 @@ test('MixStream holds a reconnecting stream source on silence past the underrun 
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(errors, []);
 
-    // Once the source stops reconnecting, the normal underrun limit applies.
+    // Reconnect done: the deadline restarts from the last reconnecting tick,
+    // so a slow first frame is not failed for the reconnect's own duration.
     source.reconnecting = false;
+    Date.now = () => start + MAX_UNDERRUN_MS + 2_000;
+    mix.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(errors, []);
+
+    // After that, the normal underrun limit applies.
     Date.now = () => start + MAX_UNDERRUN_MS * 2 + 2_000;
     mix.read();
     await new Promise((resolve) => setImmediate(resolve));

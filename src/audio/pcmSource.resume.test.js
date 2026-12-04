@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { PcmSource } from './pcmSource.js';
-import { BYTES_PER_SECOND } from './fade.js';
+import { BYTES_PER_SECOND, FRAME_BYTES } from './fade.js';
 
 // Issue #65: long yt-dlp streams that get cut off before the track's known
 // end must re-resolve from the produced position instead of ending the track.
@@ -210,5 +210,18 @@ test('a seeked stream reconnects relative to its start offset', async () => {
   h.segments[0].input.end(Buffer.alloc(BYTES_PER_SECOND * 5));
   await waitFor(() => h.segments.length === 2);
   assert.equal(h.segments[1].startSec, 45);
+  source.destroy();
+});
+
+test('reconnecting stays set until the new segment has delivered a whole frame', async () => {
+  const h = harness();
+  const source = PcmSource.createStreamSource(track(100), { ...h, resume: FAST });
+  h.segments[0].input.end(Buffer.alloc(BYTES_PER_SECOND));
+  await waitFor(() => h.segments.length === 2);
+  h.segments[1].input.write(Buffer.alloc(FRAME_BYTES / 2));
+  await waitFor(() => source.available > 0);
+  assert.equal(source.reconnecting, true);
+  h.segments[1].input.write(Buffer.alloc(FRAME_BYTES / 2));
+  await waitFor(() => !source.reconnecting);
   source.destroy();
 });
