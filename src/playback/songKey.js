@@ -142,8 +142,8 @@ function splitParts(core) {
 
 /**
  * Artist names known from a pool of tracks: every track's channel, plus any
- * "Artist - Song" title part that recurs across tracks with different
- * titles (an artist name repeats across their songs; a song title doesn't).
+ * "Artist - Song" title part that appears next to at least two different
+ * other parts (an artist name sits beside several song titles).
  * @param {Iterable<{ title?: string|null, channel?: string|null }>} tracks
  */
 export function collectArtistKeys(tracks) {
@@ -153,17 +153,18 @@ export function collectArtistKeys(tracks) {
     const channelKey = artistKeyFromChannel(track?.channel)
     if (channelKey) keys.add(channelKey)
     const core = stripUploadLabels(track?.title)
-    const parts = splitParts(core)
-    if (parts.length < 2) continue
-    const coreKey = compact(core)
-    for (const part of parts) {
-      const key = compact(part)
-      if (key.length < 2) continue
+    const partKeys = splitParts(core).map(compact).filter((key) => key.length >= 2)
+    if (partKeys.length < 2) continue
+    // Record which *other* parts each part appears alongside. An artist name
+    // sits next to several different song titles; a song title re-uploaded
+    // as "Song / Artist" instead of "Artist - Song" only ever sits next to
+    // the same artist, so reformatting alone never promotes it.
+    for (const key of partKeys) {
       if (!partTitles.has(key)) partTitles.set(key, new Set())
-      partTitles.get(key).add(coreKey)
+      for (const other of partKeys) if (other !== key) partTitles.get(key).add(other)
     }
   }
-  for (const [key, titles] of partTitles) if (titles.size >= 2) keys.add(key)
+  for (const [key, companions] of partTitles) if (companions.size >= 2) keys.add(key)
   return keys
 }
 

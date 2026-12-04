@@ -39,6 +39,16 @@ test('songKeys: different songs by one artist do not collide on the artist name'
   assert.ok(!same({ title: 'Ado - 唱', channel: 'Ado' }, { title: 'Ado - 踊', channel: 'Ado' }))
 })
 
+test('collectArtistKeys: reformatting one song does not turn its title into an artist name', () => {
+  const tracks = [
+    { title: 'Artist X - First Song', channel: 'Label A' },
+    { title: 'First Song / Artist X', channel: 'Label B' },
+  ]
+  const artistKeys = collectArtistKeys(tracks)
+  assert.ok(!artistKeys.has('firstsong'))
+  assert.ok(same(tracks[0], tracks[1], artistKeys))
+})
+
 test('artistKeyFromChannel: strips Topic and official suffixes', () => {
   assert.equal(artistKeyFromChannel('YOASOBI - Topic'), 'yoasobi')
   assert.equal(artistKeyFromChannel('Ado Official Channel'), 'ado')
