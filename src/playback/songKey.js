@@ -111,9 +111,11 @@ export function songKeys(title, { channel = null, artistKeys = [] } = {}) {
   const qualifiers = [...new Set([...core.matchAll(RECORDING_QUALIFIERS)].map((match) => compact(match[0])))]
   const add = (part) => {
     let key = compact(part)
-    if (key.length >= 2) for (const qualifier of qualifiers) if (!key.includes(qualifier)) key += qualifier
-    // Very short keys ("a", "1") collide too easily to be useful.
+    // Very short keys ("a", "1") collide too easily to be useful. Check the
+    // artist before appending qualifiers, or "Ado" + "live" would become a
+    // key shared by every live upload of the artist.
     if (key.length < 2 || artists.has(key)) return
+    for (const qualifier of qualifiers) if (!key.includes(qualifier)) key += qualifier
     keys.add(key)
   }
 

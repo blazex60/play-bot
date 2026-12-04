@@ -37,6 +37,7 @@ test('songKeys: different songs by one artist do not collide on the artist name'
   assert.ok(artistKeys.has('artistx'), 'an artist name repeated across titles is recognised')
   assert.ok(!same(tracks[0], tracks[1], artistKeys))
   assert.ok(!same({ title: 'Ado - 唱', channel: 'Ado' }, { title: 'Ado - 踊', channel: 'Ado' }))
+  assert.ok(!same({ title: 'Ado - 唱 (Live)', channel: 'Ado' }, { title: 'Ado - 踊 (Live)', channel: 'Ado' }))
 })
 
 test('collectArtistKeys: reformatting one song does not turn its title into an artist name', () => {
