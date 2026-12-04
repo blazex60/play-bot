@@ -1,6 +1,6 @@
 import { MessageFlags } from 'discord.js'
 import { resolveCommandPermission, getCommandVisibilitySettings } from '../shared/settings.js'
-import { sessionVoiceChannelId, sessionVoiceGuildId } from '../playback/sessionAccessors.js'
+import { sessionVoiceChannelId, sessionVoiceGuildId, resolveGuildSessionEntry } from '../playback/sessionAccessors.js'
 
 // Historical hardcoded reply visibility, kept as the fallback for any guild
 // that hasn't customized a given command via the admin dashboard yet.
@@ -111,14 +111,29 @@ export async function sendVisibleFollowUp(interaction, content, targetFlags) {
 // on success, or `false` after already having replied. skipVoiceCheck lets
 // callers that don't gate on VC membership (e.g. /nowplaying) reuse just the
 // session-presence half.
+//
+// With several bot accounts a guild can hold one session per bot, so the
+// session is the one whose bot sits in the caller's VC (falling back to the
+// guild's first session, which the same-VC check then rejects as before).
+// isEmpty receives (session, sessionKey).
 export async function requireSessionInSameVoice(interaction, sessions, { emptyMessage, isEmpty = () => false, skipVoiceCheck = false } = {}) {
-  const session = sessions.get(interaction.guildId)
-  if (!session || isEmpty(session)) {
+  const resolved = resolveInteractionSession(interaction, sessions)
+  const session = resolved?.session ?? null
+  if (!session || isEmpty(session, resolved.key)) {
     await interaction.reply({ content: emptyMessage, flags: MessageFlags.Ephemeral })
     return false
   }
   if (!skipVoiceCheck && !checkSameVoiceChannel(interaction, session)) return false
   return session
+}
+
+// The session (and its map key) a guild interaction addresses: the bot in
+// the caller's VC — or, when they're not in one, the VC whose built-in chat
+// they typed in — else the guild's first session. null when the guild has
+// none.
+export function resolveInteractionSession(interaction, sessions) {
+  const voiceChannelId = interaction.member?.voice?.channelId ?? interaction.channelId ?? null
+  return resolveGuildSessionEntry(sessions, interaction.guildId, voiceChannelId)
 }
 
 export function checkSameVoiceChannel(interaction, session) {

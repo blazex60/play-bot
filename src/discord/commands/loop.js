@@ -11,7 +11,7 @@ export default {
   async execute(interaction, sessions) {
     const session = await requireSessionInSameVoice(interaction, sessions, { emptyMessage: '❌ 再生中の曲がありません' })
     if (!session) return false
-    const newMode = playbackFor(sessions).cycleLoop(interaction.guildId)
+    const newMode = playbackFor(sessions).cycleLoop(session.key)
     await interaction.reply({ content: `🔁 ${interaction.member.displayName} がループモードを変更しました: **${LOOP_LABELS[newMode]}**`, ...replyFlags(interaction.guildId, 'loop') })
   },
 }

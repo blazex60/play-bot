@@ -4,10 +4,10 @@ import { Client, Collection, Events, GatewayIntentBits, MessageFlags } from 'dis
 import { readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { sessions, pendingStore, recommendPendingStore, recommendRounds, destroySession, webClient, sessionVoiceChannelId } from '../playback/sessions.js'
+import { sessions, pendingStore, recommendPendingStore, recommendRounds, destroySession, webClient, sessionVoiceChannelId, guildSessionEntries } from '../playback/sessions.js'
 import { parseSearchCustomId } from './views.js'
 import { handleQueueEditorInteraction } from './queueEditorInteractions.js'
-import { handleRecommendChoice, handleShowRecommendations, RECOMMEND_CUSTOM_ID_PREFIX, RECOMMEND_SHOW_CUSTOM_ID } from './recommendFlow.js'
+import { handleRecommendChoice, handleShowRecommendations, RECOMMEND_CUSTOM_ID_PREFIX, isRecommendShowCustomId } from './recommendFlow.js'
 import { loadSettings, resolveAdminRoleId } from '../shared/settings.js'
 import { cleanupStaleTempDir } from '../audio/normalize.js'
 import { pruneStemCache, cleanupStaleStemStaging } from '../audio/stemCache.js'
@@ -136,7 +136,7 @@ client.on(Events.InteractionCreate, async interaction => {
     return handleQueueEditorInteraction(interaction, sessions)
   }
 
-  if (interaction.isButton() && interaction.customId === RECOMMEND_SHOW_CUSTOM_ID) {
+  if (interaction.isButton() && isRecommendShowCustomId(interaction.customId)) {
     return handleShowRecommendations(interaction, sessions, recommendRounds, recommendPendingStore)
   }
 
@@ -148,18 +148,19 @@ client.on(Events.InteractionCreate, async interaction => {
 client.on(Events.VoiceStateUpdate, async (oldState) => {
   if (oldState.member?.id === client.user.id) return
 
-  const session = sessions.get(oldState.guild.id)
-  if (!session) return
+  // Several bots can sit in different VCs of the same guild; only the one in
+  // the channel the user just left can have been emptied by this update.
+  for (const { key, session } of guildSessionEntries(sessions, oldState.guild.id)) {
+    const botChannel = sessionVoiceChannelId(session)
+    if (oldState.channelId !== botChannel) continue
 
-  const botChannel = sessionVoiceChannelId(session)
-  if (oldState.channelId !== botChannel) return
-
-  const channel = oldState.guild.channels.cache.get(botChannel)
-  if (!channel) return
-  const humans = channel.members.filter(m => !m.user.bot)
-  if (humans.size === 0) {
-    log.info({ event: 'voice.auto_disconnect', guildId: oldState.guild.id, reason: 'all_humans_left' }, 'ユーザー全員が退出したため自動切断')
-    destroySession(sessions, oldState.guild.id).catch((err) => log.error({ event: 'voice.disconnect_failed', guildId: oldState.guild.id, err }, '切断に失敗'))
+    const channel = oldState.guild.channels.cache.get(botChannel)
+    if (!channel) continue
+    const humans = channel.members.filter(m => !m.user.bot)
+    if (humans.size === 0) {
+      log.info({ event: 'voice.auto_disconnect', guildId: oldState.guild.id, botId: session.botId, reason: 'all_humans_left' }, 'ユーザー全員が退出したため自動切断')
+      destroySession(sessions, key).catch((err) => log.error({ event: 'voice.disconnect_failed', guildId: oldState.guild.id, err }, '切断に失敗'))
+    }
   }
 })
 

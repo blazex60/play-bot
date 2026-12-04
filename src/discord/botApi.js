@@ -3,7 +3,7 @@ import { getLogger } from '../logging/appLogger.js';
 
 const log = getLogger('bot-api');
 
-import { getOrCreateSession, bumpPlanToken, playbackFor } from '../playback/sessions.js';
+import { getOrCreateSession, bumpGuildPlanTokens, playbackFor, resolveGuildSessionEntry } from '../playback/sessions.js';
 import { recommendHooks } from './recommendHooks.js';
 import { resolveWebPermission } from './webPermission.js';
 import {
@@ -61,12 +61,14 @@ function getBearerToken(request) {
   return token;
 }
 
-function serializeSession(playback, guildId) {
+// sessionKey names the bot session (bot + guild) whose playback is shown;
+// guild-level settings are reported from guildId either way.
+function serializeSession(playback, guildId, sessionKey) {
   // autoplayMode/personalize are guild-level settings, not session state, so
   // they're reported even when the bot isn't currently in a VC for the guild.
   const settings = guildId ? getGuildSettings(guildId) : {};
   const autoplaySettings = { autoplayMode: settings.autoplayMode ?? 'off', personalize: settings.personalize ?? false };
-  const state = playback.getState(guildId);
+  const state = sessionKey ? playback.getState(sessionKey) : { active: false };
   if (!state.active) return { active: false, ...autoplaySettings };
   return {
     active: true,
@@ -89,7 +91,7 @@ async function resolvePermission({ client, sessions, guildId, userId, adminRoleI
   const { member } = await fetchMember(client, guildId, userId);
   return resolveWebPermission({
     member,
-    session: sessions.get(guildId),
+    session: resolveGuildSessionEntry(sessions, guildId, member?.voice?.channelId ?? null)?.session,
     adminRoleId: effectiveAdminRoleId,
   });
 }
@@ -120,13 +122,14 @@ function requireBodyUserId(request, reply) {
   return userId;
 }
 
+// Returns the guild's session as { key, session }, or replies 404.
 function requireSession(sessions, guildId, reply) {
-  const session = sessions.get(guildId);
-  if (!session) {
+  const entry = resolveGuildSessionEntry(sessions, guildId, null);
+  if (!entry) {
     reply.code(404).send({ error: 'session_not_found' });
     return null;
   }
-  return session;
+  return entry;
 }
 
 // command is optional: when given, this also enforces the per-command
@@ -166,13 +169,13 @@ function requireAdminUserId(request, reply) {
   return adminUserId;
 }
 
-async function enqueueTracks(playback, guildId, tracks) {
-  await playback.enqueue(guildId, tracks);
+async function enqueueTracks(playback, guildId, sessionKey, tracks) {
+  await playback.enqueue(sessionKey, tracks);
   return {
     enqueuedCount: tracks.length,
     matchedCount: tracks.length,
     failedCount: 0,
-    state: serializeSession(playback, guildId),
+    state: serializeSession(playback, guildId, sessionKey),
   };
 }
 
@@ -194,6 +197,7 @@ export function buildBotApi({
   // All live player/queue operations go through the in-process playback
   // facade — routes never touch session.player / session.queue directly.
   const playback = playbackFor(sessions);
+  const guildSessionKey = (guildId) => resolveGuildSessionEntry(sessions, guildId, null)?.key ?? null;
 
   const app = Fastify({ logger: false });
 
@@ -222,7 +226,7 @@ export function buildBotApi({
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state/:guildId', async (request) => {
-    return serializeSession(playback, request.params.guildId);
+    return serializeSession(playback, request.params.guildId, guildSessionKey(request.params.guildId));
   });
 
   app.get('/permission', async (request, reply) => {
@@ -271,29 +275,29 @@ export function buildBotApi({
       // Queue-exhaustion planning already in flight read the old settings
       // before its first await; invalidate it so it can't act on values the
       // user just changed from the dashboard.
-      bumpPlanToken(sessions, guildId);
-      return { ok: true, state: serializeSession(playback, guildId) };
+      bumpGuildPlanTokens(sessions, guildId);
+      return { ok: true, state: serializeSession(playback, guildId, guildSessionKey(guildId)) };
     }
 
-    const session = requireSession(sessions, guildId, reply);
-    if (!session) return;
+    const target = requireSession(sessions, guildId, reply);
+    if (!target) return;
     const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: action });
     if (!permission) return;
 
     switch (action) {
       case 'pause':
-        return { ok: playback.pause(guildId), state: serializeSession(playback, guildId) };
+        return { ok: playback.pause(target.key), state: serializeSession(playback, guildId, target.key) };
       case 'resume':
-        return { ok: playback.resume(guildId), state: serializeSession(playback, guildId) };
+        return { ok: playback.resume(target.key), state: serializeSession(playback, guildId, target.key) };
       case 'skip':
-        await playback.skip(guildId);
-        return { ok: true, state: serializeSession(playback, guildId) };
+        await playback.skip(target.key);
+        return { ok: true, state: serializeSession(playback, guildId, target.key) };
       case 'stop':
         // playback.stop's onStop hook mirrors commands/stop.js: it
         // invalidates in-flight autoplay planning and drops pending
         // recommendation prompts, so a stale continuation can't undo it.
-        await playback.stop(guildId);
-        return { ok: true, state: serializeSession(playback, guildId) };
+        await playback.stop(target.key);
+        return { ok: true, state: serializeSession(playback, guildId, target.key) };
       default:
         reply.code(404).send({ error: 'unknown_action' });
     }
@@ -303,22 +307,22 @@ export function buildBotApi({
     const userId = requireBodyUserId(request, reply);
     if (!userId) return;
     const guildId = request.params.guildId;
-    const session = requireSession(sessions, guildId, reply);
-    if (!session) return;
+    const target = requireSession(sessions, guildId, reply);
+    if (!target) return;
     const action = request.params.action;
     const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'queue' });
     if (!permission) return;
 
     if (action === 'remove') {
       const index = Number.parseInt(String(request.body?.index), 10);
-      const ok = playback.removeUpcoming(guildId, index);
-      return { ok, state: serializeSession(playback, guildId) };
+      const ok = playback.removeUpcoming(target.key, index);
+      return { ok, state: serializeSession(playback, guildId, target.key) };
     }
     if (action === 'move') {
       const fromIndex = Number.parseInt(String(request.body?.fromIndex), 10);
       const toIndex = Number.parseInt(String(request.body?.toIndex), 10);
-      const ok = playback.moveUpcoming(guildId, fromIndex, toIndex);
-      return { ok, state: serializeSession(playback, guildId) };
+      const ok = playback.moveUpcoming(target.key, fromIndex, toIndex);
+      return { ok, state: serializeSession(playback, guildId, target.key) };
     }
     reply.code(404).send({ error: 'unknown_action' });
   });
@@ -333,11 +337,11 @@ export function buildBotApi({
       return;
     }
 
-    let session = sessions.get(guildId);
-    if (session) {
+    const existing = resolveGuildSessionEntry(sessions, guildId, null);
+    if (existing) {
       const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play' });
       if (!permission) return;
-      return enqueueTracks(playback, guildId, tracks);
+      return enqueueTracks(playback, guildId, existing.key, tracks);
     }
 
     const { guild, member } = await fetchMember(client, guildId, userId);
@@ -357,8 +361,8 @@ export function buildBotApi({
       return;
     }
 
-    await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
-    return enqueueTracks(playback, guildId, tracks);
+    const session = await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
+    return enqueueTracks(playback, guildId, session.key, tracks);
   });
 
   function requireKnownCommand(command, reply) {

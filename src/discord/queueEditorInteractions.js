@@ -1,6 +1,6 @@
 import { MessageFlags, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } from 'discord.js'
 import { buildQueueEditorPayload } from './queueEditorView.js'
-import { checkSameVoiceChannel, checkCommandAllowed } from './permissions.js'
+import { checkSameVoiceChannel, checkCommandAllowed, resolveInteractionSession } from './permissions.js'
 import { playbackFor, webClient } from '../playback/sessions.js'
 import { resolveAdminRoleId } from '../shared/settings.js'
 
@@ -48,8 +48,8 @@ function parseCustomId(customId) {
 // Stale-index and stale-revision rejections share the same response: swap
 // the panel for a fresh render, warn the clicker ephemerally, and log the
 // failed op.
-async function rejectStaleSelection(interaction, playback, page, detail) {
-  await interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page, selectedIndex: null }))
+async function rejectStaleSelection(interaction, playback, sessionKey, page, detail) {
+  await interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page, selectedIndex: null }))
   logQueueOp(interaction, false, detail)
   return interaction.followUp({ content: '⚠️ キューが変更されました。もう一度選択してください', flags: MessageFlags.Ephemeral })
 }
@@ -60,7 +60,11 @@ export async function handleQueueEditorInteraction(interaction, sessions) {
   const { action, page, revision, queueId } = parsed
   let { selectedIndex } = parsed
 
-  const session = sessions.get(interaction.guildId)
+  // The editor panel is used from the VC's own chat, so the caller's VC picks
+  // which bot's queue it edits when several bots play in the guild.
+  const resolved = resolveInteractionSession(interaction, sessions)
+  const session = resolved?.session ?? null
+  const sessionKey = resolved?.key ?? null
   const playback = playbackFor(sessions)
 
   // The editor's buttons/select/modal all act on the queue (or navigate a
@@ -78,7 +82,7 @@ export async function handleQueueEditorInteraction(interaction, sessions) {
     return interaction.message.delete().catch(() => {})
   }
 
-  if (!session || playback.queueIsEmpty(interaction.guildId)) {
+  if (!session || playback.queueIsEmpty(sessionKey)) {
     return interaction.reply({ content: '📭 キューは空です', flags: MessageFlags.Ephemeral })
   }
 
@@ -89,42 +93,42 @@ export async function handleQueueEditorInteraction(interaction, sessions) {
     // so only the index matters (parseInt stops at ':'; pre-deploy plain
     // indexes too).
     selectedIndex = parseInt(interaction.values[0], 10)
-    return interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page, selectedIndex }))
+    return interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page, selectedIndex }))
   }
 
   if (interaction.isButton() && action === 'qedit_page') {
-    return interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page, selectedIndex: null }))
+    return interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page, selectedIndex: null }))
   }
 
   if (interaction.isButton() && (action === 'qedit_moveup' || action === 'qedit_movedown' || action === 'qedit_tofront')) {
-    const len = playback.getState(interaction.guildId).upcoming.length
+    const len = playback.getState(sessionKey).upcoming.length
     if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= len) {
-      return rejectStaleSelection(interaction, playback, page, 'stale_index')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_index')
     }
     const toIndex = action === 'qedit_moveup' ? selectedIndex - 1
       : action === 'qedit_movedown' ? selectedIndex + 1
       : 0
-    const moved = playback.moveUpcomingIfRevision(interaction.guildId, selectedIndex, toIndex, revision, queueId)
+    const moved = playback.moveUpcomingIfRevision(sessionKey, selectedIndex, toIndex, revision, queueId)
     if (moved === 'stale') {
-      return rejectStaleSelection(interaction, playback, page, 'stale_revision')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_revision')
     }
     logQueueOp(interaction, moved, JSON.stringify({ action, fromIndex: selectedIndex, toIndex }))
-    return interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page, selectedIndex: moved ? toIndex : selectedIndex }))
+    return interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page, selectedIndex: moved ? toIndex : selectedIndex }))
   }
 
   if (interaction.isButton() && action === 'qedit_remove') {
-    const len = playback.getState(interaction.guildId).upcoming.length
+    const len = playback.getState(sessionKey).upcoming.length
     if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= len) {
-      return rejectStaleSelection(interaction, playback, page, 'stale_index')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_index')
     }
-    const removed = playback.removeUpcomingIfRevision(interaction.guildId, selectedIndex, revision, queueId)
+    const removed = playback.removeUpcomingIfRevision(sessionKey, selectedIndex, revision, queueId)
     if (removed === 'stale') {
-      return rejectStaleSelection(interaction, playback, page, 'stale_revision')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_revision')
     }
     logQueueOp(interaction, removed, JSON.stringify({ action, selectedIndex }))
-    const newLen = playback.getState(interaction.guildId).upcoming.length
+    const newLen = playback.getState(sessionKey).upcoming.length
     const maxPage = Math.max(0, Math.ceil(newLen / 10) - 1)
-    return interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page: Math.min(page, maxPage), selectedIndex: null }))
+    return interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page: Math.min(page, maxPage), selectedIndex: null }))
   }
 
   if (interaction.isButton() && action === 'qedit_jump') {
@@ -144,20 +148,20 @@ export async function handleQueueEditorInteraction(interaction, sessions) {
   }
 
   if (interaction.isModalSubmit() && action === 'qedit_jumpmodal') {
-    const len = playback.getState(interaction.guildId).upcoming.length
+    const len = playback.getState(sessionKey).upcoming.length
     if (selectedIndex === null || selectedIndex < 0 || selectedIndex >= len) {
-      return rejectStaleSelection(interaction, playback, page, 'stale_index')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_index')
     }
     const n = parseInt(interaction.fields.getTextInputValue('qedit_jump_input'), 10)
     if (isNaN(n) || n < 1 || n > len) {
       return interaction.reply({ content: '❌ 無効な位置です', flags: MessageFlags.Ephemeral })
     }
     const toIndex = n - 1
-    const moved = playback.moveUpcomingIfRevision(interaction.guildId, selectedIndex, toIndex, revision, queueId)
+    const moved = playback.moveUpcomingIfRevision(sessionKey, selectedIndex, toIndex, revision, queueId)
     if (moved === 'stale') {
-      return rejectStaleSelection(interaction, playback, page, 'stale_revision')
+      return rejectStaleSelection(interaction, playback, sessionKey, page, 'stale_revision')
     }
     logQueueOp(interaction, moved, JSON.stringify({ action, fromIndex: selectedIndex, toIndex }))
-    return interaction.update(buildQueueEditorPayload(playback.getState(interaction.guildId), { page, selectedIndex: toIndex }))
+    return interaction.update(buildQueueEditorPayload(playback.getState(sessionKey), { page, selectedIndex: toIndex }))
   }
 }

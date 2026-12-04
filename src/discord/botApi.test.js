@@ -36,12 +36,13 @@ function makeTrack(title) {
   });
 }
 
-function makeSession({ channelId = 'voice-1' } = {}) {
+function makeSession({ channelId = 'voice-1', key = 'guild-1' } = {}) {
   const queue = new GuildQueue();
   queue.add(makeTrack('current'));
   queue.add(makeTrack('next'));
   const calls = [];
   return {
+    key,
     connection: { joinConfig: { channelId }, state: { status: 'ready' } },
     queue,
     player: {

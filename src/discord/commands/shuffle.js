@@ -9,10 +9,10 @@ export default {
     const playback = playbackFor(sessions)
     const session = await requireSessionInSameVoice(interaction, sessions, {
       emptyMessage: '❌ キューが空です',
-      isEmpty: () => playback.queueIsEmpty(interaction.guildId),
+      isEmpty: (_session, sessionKey) => playback.queueIsEmpty(sessionKey),
     })
     if (!session) return false
-    playback.shuffle(interaction.guildId)
+    playback.shuffle(session.key)
     await interaction.reply({ content: `🔀 ${interaction.member.displayName} がキューをシャッフルしました`, ...replyFlags(interaction.guildId, 'shuffle') })
   },
 }

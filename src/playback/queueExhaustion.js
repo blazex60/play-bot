@@ -34,11 +34,17 @@ export function releaseAutoplayContinuation(session) {
 // guild, connection, queue, onDisconnect, webClient, recommendPendingStore,
 // recommendRounds, and recommendHooks are wired in. recommendHooks carries
 // the Discord-side prompt functions (cancelRecommendations /
-// hasPendingForGuild / postRecommendationPrompt), injected by the adapter
+// hasPendingForSession / postRecommendationPrompt), injected by the adapter
 // that created the session — see discord/recommendHooks.js.
+// sessionKey identifies the session (bot + guild) for playback and the
+// recommend round; guildId stays for guild-level reads (settings, history).
+// textGuild is the guild as seen by the bot that posts text (the main bot);
+// it defaults to `guild`, the playing bot's own view.
 export function createQueueExhaustionHandler({
   guildId,
+  sessionKey = guildId,
   guild,
+  textGuild = guild,
   connection,
   queue,
   playback,
@@ -53,7 +59,7 @@ export function createQueueExhaustionHandler({
   // support) get no-ops: planning still runs, prompts just never post.
   const {
     cancelRecommendations = () => {},
-    hasPendingForGuild = () => false,
+    hasPendingForSession = () => false,
     postRecommendationPrompt = async () => 0,
   } = recommendHooks ?? {}
 
@@ -93,10 +99,10 @@ export function createQueueExhaustionHandler({
         // against: a /leave + rejoin between the isStale() check above and
         // this call swaps the map entry, and without the pin a stale
         // continuation would add its track to the replacement session.
-        await playback.enqueue(guildId, [autoTrack], { awaitStart: false, expectedSession: session })
+        await playback.enqueue(sessionKey, [autoTrack], { awaitStart: false, expectedSession: session })
         if (getGuildSettings(guildId).autoNotify === true) {
           const textChannelId = session.textChannelId
-          const textChannel = textChannelId ? guild.channels.cache.get(textChannelId) : null
+          const textChannel = textChannelId ? textGuild.channels.cache.get(textChannelId) : null
           if (textChannel) {
             // Notification delivery is optional and must not keep the bounded
             // queue-exhaustion continuation open after playback has started.
@@ -111,10 +117,11 @@ export function createQueueExhaustionHandler({
       const plans = await planRecommendations({ guildId, guild, channel: voiceChannel, queue, lastTrack, webClient, recentVideoIds: session.recentPlayedVideoIds })
       if (isStale()) return false
       if (plans && plans.length > 0) {
-        const textChannel = session.textChannelId ? guild.channels.cache.get(session.textChannelId) : null
+        const textChannel = session.textChannelId ? textGuild.channels.cache.get(session.textChannelId) : null
         const postedCount = textChannel
           ? await postRecommendationPrompt({
               channel: textChannel,
+              sessionKey,
               guildId,
               guildName: guild.name,
               plans,
@@ -124,7 +131,7 @@ export function createQueueExhaustionHandler({
                 // A manual /play may have started a track while this prompt sat
                 // unanswered — only end the session if nothing is actually
                 // playing/queued and this round is still the live one.
-                if (!playback.queueIsEmpty(guildId) || isStale()) return
+                if (!playback.queueIsEmpty(sessionKey) || isStale()) return
                 // Nobody picked anything: keep the bot in the VC and show a
                 // fresh round (current VC membership, current preferences)
                 // instead of disconnecting. Only /leave or the VC emptying out
@@ -144,7 +151,7 @@ export function createQueueExhaustionHandler({
           // above: the message already got posted with a live button before
           // we knew to cancel it. Undo that now rather than leaving a
           // pickable prompt that could revive playback post-stop.
-          cancelRecommendations(guildId, recommendPendingStore, recommendRounds)
+          cancelRecommendations(sessionKey, recommendPendingStore, recommendRounds)
           return false
         }
         if (postedCount > 0) return true
@@ -156,7 +163,7 @@ export function createQueueExhaustionHandler({
       // from it) is still live and answerable. Treat that as a handled
       // exhaustion instead of falling through to onDisconnect and cancelling
       // a prompt someone can still pick.
-      if (hasPendingForGuild(recommendPendingStore, guildId) || recommendRounds.has(guildId)) return true
+      if (hasPendingForSession(recommendPendingStore, sessionKey) || recommendRounds.has(sessionKey)) return true
 
       return false
     } finally {

@@ -4,7 +4,7 @@ import { searchYoutube, resolveMetadata, isPlaylistUrl, resolveFlatPlaylist, PLA
 import { createSearchResultComponents } from '../views.js'
 import { recommendHooks } from '../recommendHooks.js'
 import { getOrCreateSession, pendingStore, playbackFor, webClient } from '../../playback/sessions.js'
-import { checkSameVoiceChannel, checkCommandAllowed, replyFlags, sendVisibleFollowUp } from '../permissions.js'
+import { checkSameVoiceChannel, checkCommandAllowed, replyFlags, sendVisibleFollowUp, resolveInteractionSession } from '../permissions.js'
 import { fmtDuration } from '../../shared/format.js'
 import { resolveAdminRoleId } from '../../shared/settings.js'
 
@@ -30,7 +30,7 @@ export default {
       return false
     }
     const channel = member.voice.channel
-    if (!checkSameVoiceChannel(interaction, sessions.get(interaction.guildId))) return false
+    if (!checkSameVoiceChannel(interaction, resolveInteractionSession(interaction, sessions)?.session)) return false
 
     // URL直接再生は play の表示設定に従ってdefer(ephemeralは defer 時点で
     // 固定され、後から followUp で覆せないため)。キーワード検索は常に
@@ -58,15 +58,16 @@ export default {
           return false
         }
 
+        let session
         try {
-          await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+          session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
         } catch (err) {
           await interaction.deleteReply().catch(() => {})
           await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
           return false
         }
 
-        await playbackFor(sessions).enqueue(interaction.guildId, tracks, {
+        await playbackFor(sessions).enqueue(session.key, tracks, {
           onEnqueued: async () => {
             const truncNote = truncated ? `\n⚠️ プレイリストが大きいため先頭 ${PLAYLIST_LIMIT} 件のみ追加しました` : ''
             // Drop the deferred "thinking" placeholder before the real result —
@@ -87,15 +88,16 @@ export default {
         return false
       }
 
+      let session
       try {
-        await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+        session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
       } catch (err) {
         await interaction.deleteReply().catch(() => {})
         await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
         return false
       }
 
-      await playbackFor(sessions).enqueue(interaction.guildId, [createTrack(info)], {
+      await playbackFor(sessions).enqueue(session.key, [createTrack(info)], {
         onEnqueued: async () => {
           await interaction.deleteReply().catch(() => {})
           await interaction.followUp({ content: `✅ ${interaction.member.displayName} がキューに追加しました: **${info.title}** (${fmtDuration(info.duration)})`, ...playVisibility })
@@ -147,7 +149,7 @@ export default {
         logSelect(false, 'blocked')
         return
       }
-      if (!checkSameVoiceChannel(buttonInteraction, sessions.get(interaction.guildId))) {
+      if (!checkSameVoiceChannel(buttonInteraction, resolveInteractionSession(buttonInteraction, sessions)?.session)) {
         logSelect(false, 'not_in_voice')
         return
       }
@@ -177,14 +179,15 @@ export default {
         logSelect(false, err.message)
         return
       }
+      let session
       try {
-        await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel: liveChannel, textChannelId: interaction.channelId, recommendHooks })
+        session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel: liveChannel, textChannelId: interaction.channelId, recommendHooks })
       } catch (err) {
         await interaction.followUp({ content: `❌ VCへの接続に失敗しました: ${err.message}`, flags: MessageFlags.Ephemeral })
         logSelect(false, err.message)
         return
       }
-      await playbackFor(sessions).enqueue(interaction.guildId, [createTrack(info)], {
+      await playbackFor(sessions).enqueue(session.key, [createTrack(info)], {
         onEnqueued: async () => {
           await interaction.deleteReply().catch(() => {})
           // A plain followUp here would silently stay ephemeral regardless of

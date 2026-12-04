@@ -14,8 +14,9 @@ import {
 } from './queueExhaustion.js'
 import { PlaybackService } from './playbackService.js'
 import { cancelIdleLeave, postponeIdleLeave, resolveIdleLeaveDelayMs, scheduleIdleLeave } from './idleLeave.js'
+import { MAIN_BOT_ID, makeSessionKey, guildSessionEntries } from './sessionAccessors.js'
 
-// Map<guildId, { guildId, connection, player, queue, textChannelId, planToken, autoplayContinuationUsed, recentPlayedVideoIds, recommendHooks, idleLeave }>
+// Map<sessionKey, { key, botId, guildId, connection, player, queue, textChannelId, planToken, autoplayContinuationUsed, recentPlayedVideoIds, recommendHooks, idleLeave }>
 export const sessions = new Map()
 
 // Builds the in-process playback facade bound to a given sessions Map.
@@ -31,12 +32,12 @@ export function playbackFor(sessionsMap) {
   // killing THIS session's in-flight plans and prompts, so the effect
   // must land on the session object captured by PlaybackService.stop —
   // immune to a leave+rejoin swapping the map entry mid-stop.
-  const invalidateSession = (guildId, session) => {
+  const invalidateSession = (sessionKey, session) => {
     session.planToken += 1
-    session.recommendHooks?.cancelRecommendations(guildId, recommendPendingStore, recommendRounds)
+    session.recommendHooks?.cancelRecommendations(sessionKey, recommendPendingStore, recommendRounds)
   }
   return new PlaybackService({
-    getSession: (guildId) => sessionsMap.get(guildId),
+    getSession: (sessionKey) => sessionsMap.get(sessionKey),
     onStopStart: invalidateSession,
     onStop: invalidateSession,
   })
@@ -49,16 +50,16 @@ export const playback = playbackFor(sessions)
 // disconnect): drop the registry entry first so GuildPlayer's deferred
 // onDisconnect can't double-destroy, then stop playback and destroy the
 // connection. Stop failures are swallowed — teardown must always finish.
-export async function destroySession(sessionsMap, guildId) {
-  const session = sessionsMap.get(guildId)
+export async function destroySession(sessionsMap, sessionKey) {
+  const session = sessionsMap.get(sessionKey)
   if (!session) return
-  sessionsMap.delete(guildId)
+  sessionsMap.delete(sessionKey)
   cancelIdleLeave(session)
-  log.info({ event: 'voice.session_destroyed', guildId }, 'ボイスセッション破棄')
+  log.info({ event: 'voice.session_destroyed', guildId: session.guildId, botId: session.botId, sessionKey }, 'ボイスセッション破棄')
   // Uses the session's own injected hooks rather than
-  // cancelPendingRecommendations(sessionsMap, guildId): the map entry is
+  // cancelPendingRecommendations(sessionsMap, sessionKey): the map entry is
   // already gone by this point, so a map lookup could not find it anyway.
-  session.recommendHooks?.cancelRecommendations(guildId, recommendPendingStore, recommendRounds)
+  session.recommendHooks?.cancelRecommendations(sessionKey, recommendPendingStore, recommendRounds)
   await session.player.stop().catch(() => {})
   session.connection.destroy()
 }
@@ -81,8 +82,8 @@ export function recordPlayedVideoId(session, videoId) {
 
 export const pendingStore = new PendingChoiceStore()
 export const recommendPendingStore = new PendingChoiceStore()
-// Map<guildId, { guildId, candidatesByUserId, message, timeoutHandle, expired }>
-// One shared "おすすめを表示" round per guild — see recommendFlow.js.
+// Map<sessionKey, { sessionKey, guildId, candidatesByUserId, message, timeoutHandle, expired }>
+// One shared "おすすめを表示" round per session (bot + guild) — see recommendFlow.js.
 export const recommendRounds = new Map()
 
 export const webClient = createWebClient()
@@ -95,7 +96,7 @@ export const webClient = createWebClient()
 // get no-ops: the exhaustion handler still plans, prompts just never post.
 const NOOP_RECOMMEND_HOOKS = {
   cancelRecommendations: () => {},
-  hasPendingForGuild: () => false,
+  hasPendingForSession: () => false,
   postRecommendationPrompt: async () => 0,
 }
 
@@ -104,17 +105,23 @@ const NOOP_RECOMMEND_HOOKS = {
 // so both must explicitly drop any still-open recommendation prompts for
 // the guild (otherwise a stale button click can still enqueue and start a
 // track after the user thought they stopped/left).
-export function cancelPendingRecommendations(sessionsMap, guildId) {
-  sessionsMap.get(guildId)?.recommendHooks?.cancelRecommendations(guildId, recommendPendingStore, recommendRounds)
+export function cancelPendingRecommendations(sessionsMap, sessionKey) {
+  sessionsMap.get(sessionKey)?.recommendHooks?.cancelRecommendations(sessionKey, recommendPendingStore, recommendRounds)
 }
 
 // Invalidates any queue-exhaustion planning currently in flight for a guild.
 // Call this whenever something changes state that in-flight planning already
 // read before its first await — stopping playback, or flipping autoplayMode/
 // personalize — so a stale continuation can't act on outdated assumptions.
-export function bumpPlanToken(sessionsMap, guildId) {
-  const session = sessionsMap.get(guildId)
+export function bumpPlanToken(sessionsMap, sessionKey) {
+  const session = sessionsMap.get(sessionKey)
   if (session) session.planToken += 1
+}
+
+// Guild-level settings (autoplayMode, personalize) are shared by every bot's
+// session in the guild, so flipping one invalidates all of their plans.
+export function bumpGuildPlanTokens(sessionsMap, guildId) {
+  for (const { session } of guildSessionEntries(sessionsMap, guildId)) session.planToken += 1
 }
 
 // Re-exported for backward compatibility (sessions.test.js and any future
@@ -133,12 +140,23 @@ export {
   sessionConnectionStatus,
   sessionPlanToken,
   isSessionStale,
+  MAIN_BOT_ID,
+  makeSessionKey,
+  guildSessionEntries,
+  resolveGuildSessionEntry,
 } from './sessionAccessors.js'
 
 const IDLE_LEAVE_COMMAND_GRACE_MS = 60_000
 
-export async function getOrCreateSession({ guildId, guild, channel, textChannelId = null, recommendHooks }) {
-  const existing = sessions.get(guildId)
+// botId names which logged-in bot account joins (MAIN_BOT_ID unless the
+// caller picked another); `guild` must come from that same bot's client,
+// since its voiceAdapterCreator is what routes the voice gateway traffic.
+// textGuild is the main bot's view of the guild, used for every text post
+// (idle-leave notice, autoplay notice, recommend prompts) so only the main
+// bot needs send permissions; it defaults to `guild` for the main bot.
+export async function getOrCreateSession({ botId = MAIN_BOT_ID, guildId, guild, textGuild = guild, channel, textChannelId = null, recommendHooks }) {
+  const key = makeSessionKey(botId, guildId)
+  const existing = sessions.get(key)
   if (existing && existing.connection.state.status !== VoiceConnectionStatus.Destroyed) {
     if (textChannelId) existing.textChannelId = textChannelId
     // Give the reusing command room to enqueue before a pending idle leave
@@ -148,12 +166,15 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   }
 
   const joinStartedAt = Date.now()
-  log.info({ event: 'voice.join_started', guildId, channelId: channel.id }, 'ボイスチャンネルに参加中')
+  log.info({ event: 'voice.join_started', guildId, botId, channelId: channel.id }, 'ボイスチャンネルに参加中')
   const connection = joinVoiceChannel({
     channelId: channel.id,
     guildId,
     adapterCreator: guild.voiceAdapterCreator,
     selfDeaf: true,
+    // @discordjs/voice keeps one connection per (group, guildId); a group per
+    // bot lets several bot accounts in this process sit in the same guild.
+    group: botId,
   })
   // @discordjs/voice forwards networking errors (e.g. a voice WebSocket
   // handshake answered with Cloudflare 521 during a reconnect) via
@@ -193,16 +214,16 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   let session
 
   const leaveNow = () => {
-    const s = sessions.get(guildId)
+    const s = sessions.get(key)
     // handleQueueExhausted's async planning can still be in flight when
     // /leave deletes this session and a fresh /play immediately creates a
     // new one for the same guild. Without this identity check, this stale
     // closure would delete and destroy that brand new, unrelated session.
     if (s && s === session) {
-      log.info({ event: 'voice.disconnected', guildId }, 'ボイス切断、セッションを破棄')
-      sessions.delete(guildId)
+      log.info({ event: 'voice.disconnected', guildId, botId }, 'ボイス切断、セッションを破棄')
+      sessions.delete(key)
       cancelIdleLeave(s)
-      hooks.cancelRecommendations(guildId, recommendPendingStore, recommendRounds)
+      hooks.cancelRecommendations(key, recommendPendingStore, recommendRounds)
       if (s.connection.state.status !== VoiceConnectionStatus.Destroyed) {
         s.connection.destroy()
       }
@@ -216,18 +237,18 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   // cancels it (onTrackStart below); /leave and the VC emptying out still
   // end the session at once via destroySession.
   const onDisconnect = async () => {
-    const s = sessions.get(guildId)
+    const s = sessions.get(key)
     if (!s || s !== session) return
     const delayMs = resolveIdleLeaveDelayMs()
     const result = await scheduleIdleLeave(s, {
       delayMs,
-      isStillIdle: () => sessions.get(guildId) === s && playback.queueIsEmpty(guildId),
+      isStillIdle: () => sessions.get(key) === s && playback.queueIsEmpty(key),
       leave: async () => {
         log.info({ event: 'voice.idle_leave', guildId, delayMs }, 'キューが空のまま待機時間が過ぎたため退出')
         leaveNow()
       },
       notify: async (text) => {
-        const textChannel = s.textChannelId ? guild.channels.cache.get(s.textChannelId) : null
+        const textChannel = s.textChannelId ? textGuild.channels.cache.get(s.textChannelId) : null
         if (textChannel) await textChannel.send(text)
       },
       onNotifyError: (err) => log.warn({ event: 'voice.idle_leave_notify_failed', guildId, err }, '退出予告の投稿に失敗'),
@@ -239,11 +260,13 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
 
   const handleQueueExhausted = createQueueExhaustionHandler({
     guildId,
+    sessionKey: key,
     guild,
+    textGuild,
     connection,
     queue,
     playback,
-    getSession: () => sessions.get(guildId),
+    getSession: () => sessions.get(key),
     onDisconnect,
     webClient,
     recommendPendingStore,
@@ -279,7 +302,7 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   // that starts playback with no /play command in the picture) still gets
   // somewhere to post recommend-mode choices instead of recommend mode
   // silently falling through to a disconnect at the next queue exhaustion.
-  session = { guildId, connection, player, queue, textChannelId: textChannelId ?? channel.id, planToken: 0, autoplayContinuationUsed: false, recentPlayedVideoIds: [], recommendHooks: hooks, idleLeave: null }
-  sessions.set(guildId, session)
+  session = { key, botId, guildId, connection, player, queue, textChannelId: textChannelId ?? channel.id, planToken: 0, autoplayContinuationUsed: false, recentPlayedVideoIds: [], recommendHooks: hooks, idleLeave: null }
+  sessions.set(key, session)
   return session
 }

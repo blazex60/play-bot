@@ -9,8 +9,8 @@ export default {
     const session = await requireSessionInSameVoice(interaction, sessions, { emptyMessage: '❌ 再生中の曲がありません' })
     if (!session) return false
     const playback = playbackFor(sessions)
-    const title = playback.getState(interaction.guildId).current?.title ?? '不明'
-    await playback.skip(interaction.guildId)
+    const title = playback.getState(session.key).current?.title ?? '不明'
+    await playback.skip(session.key)
     await interaction.reply({ content: `⏭️ ${interaction.member.displayName} がスキップしました: **${title}**`, ...replyFlags(interaction.guildId, 'skip') })
   },
 }

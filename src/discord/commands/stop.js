@@ -11,7 +11,7 @@ export default {
     // playback.stop also invalidates any in-flight autoplay planning and
     // drops pending recommendation prompts (its onStop hook), so a stale
     // continuation can't undo the stop.
-    await playbackFor(sessions).stop(interaction.guildId)
+    await playbackFor(sessions).stop(session.key)
     await interaction.reply({ content: `⏹️ ${interaction.member.displayName} が再生を停止してキューをクリアしました`, ...replyFlags(interaction.guildId, 'stop') })
   },
 }

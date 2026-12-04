@@ -230,3 +230,24 @@ test('sendVisibleFollowUp: burns a throwaway followUp to make an ephemeral messa
   assert.equal(interaction.calls.followUp[1].actualEphemeral, true)
   assert.equal(message.ephemeral, true)
 })
+
+test('requireSessionInSameVoice: with two bots in the guild, returns the one in the caller VC', async () => {
+  const main = fakeSession('voice-1', { key: 'main:guild-1', guildId: 'guild-1' })
+  const sub = fakeSession('voice-2', { key: 'sub1:guild-1', guildId: 'guild-1' })
+  const sessions = new Map([[main.key, main], [sub.key, sub]])
+  const interaction = fakeVoiceInteraction({ channelId: 'voice-2' })
+  const result = await requireSessionInSameVoice(interaction, sessions, { emptyMessage: 'empty' })
+  assert.equal(result, sub)
+  assert.equal(interaction.calls.reply.length, 0)
+})
+
+test('requireSessionInSameVoice: isEmpty receives the resolved session key', async () => {
+  const sub = fakeSession('voice-2', { key: 'sub1:guild-1', guildId: 'guild-1' })
+  const sessions = new Map([[sub.key, sub]])
+  const seen = []
+  await requireSessionInSameVoice(fakeVoiceInteraction({ channelId: 'voice-2' }), sessions, {
+    emptyMessage: 'empty',
+    isEmpty: (_session, key) => { seen.push(key); return false },
+  })
+  assert.deepEqual(seen, ['sub1:guild-1'])
+})

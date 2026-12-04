@@ -20,6 +20,7 @@ function makeInteraction() {
 test('/leave stops the player before destroying the voice connection', async () => {
   const order = []
   const session = {
+    key: 'g1',
     player: {
       stop: async () => { order.push('stop') },
     },
