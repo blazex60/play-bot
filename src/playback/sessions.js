@@ -15,7 +15,7 @@ import {
 import { PlaybackService } from './playbackService.js'
 import { cancelIdleLeave, postponeIdleLeave, resolveIdleLeaveDelayMs, scheduleIdleLeave } from './idleLeave.js'
 
-// Map<guildId, { guildId, connection, player, queue, textChannelId, planToken, autoplayContinuationUsed, recentPlayedVideoIds, recommendHooks, idleLeave }>
+// Map<guildId, { guildId, connection, player, queue, textChannelId, planToken, autoplayContinuationUsed, recentPlayedVideoIds, recentPlayedTracks, relatedCache, recommendHooks, idleLeave }>
 export const sessions = new Map()
 
 // Builds the in-process playback facade bound to a given sessions Map.
@@ -71,11 +71,19 @@ export const MAX_SESSION_HISTORY = 100
 
 // Exported (rather than inlined in getOrCreateSession's onTrackStart closure)
 // so it's unit-testable without going through the real joinVoiceChannel flow.
-export function recordPlayedVideoId(session, videoId) {
+// recentPlayedTracks runs parallel to recentPlayedVideoIds and keeps the title
+// and channel too, so autoplay can also skip other uploads of a recently
+// played song and avoid long runs of one channel.
+export function recordPlayedVideoId(session, videoId, track = null) {
   if (!session || !videoId) return
   session.recentPlayedVideoIds.push(videoId)
   if (session.recentPlayedVideoIds.length > MAX_SESSION_HISTORY) {
     session.recentPlayedVideoIds.shift()
+  }
+  if (!Array.isArray(session.recentPlayedTracks)) session.recentPlayedTracks = []
+  session.recentPlayedTracks.push({ videoId, title: track?.title ?? null, channel: track?.channel ?? null })
+  if (session.recentPlayedTracks.length > MAX_SESSION_HISTORY) {
+    session.recentPlayedTracks.shift()
   }
 }
 
@@ -255,12 +263,12 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   // snapshot) so it can read session.recentPlayedVideoIds once playback
   // actually starts, even though GuildPlayer is constructed before `session`
   // is assigned below.
-  const onTrackStart = (videoId) => {
+  const onTrackStart = (videoId, track) => {
     log.info({ event: 'playback.track.started', guildId, trackId: videoId }, '曲開始')
     if (cancelIdleLeave(session)) {
       log.info({ event: 'voice.idle_leave_cancelled', guildId }, '再生再開のため退出予約を取り消し')
     }
-    return recordPlayedVideoId(session, videoId)
+    return recordPlayedVideoId(session, videoId, track)
   }
 
   const player = new GuildPlayer({
@@ -279,7 +287,7 @@ export async function getOrCreateSession({ guildId, guild, channel, textChannelI
   // that starts playback with no /play command in the picture) still gets
   // somewhere to post recommend-mode choices instead of recommend mode
   // silently falling through to a disconnect at the next queue exhaustion.
-  session = { guildId, connection, player, queue, textChannelId: textChannelId ?? channel.id, planToken: 0, autoplayContinuationUsed: false, recentPlayedVideoIds: [], recommendHooks: hooks, idleLeave: null }
+  session = { guildId, connection, player, queue, textChannelId: textChannelId ?? channel.id, planToken: 0, autoplayContinuationUsed: false, recentPlayedVideoIds: [], recentPlayedTracks: [], relatedCache: new Map(), recommendHooks: hooks, idleLeave: null }
   sessions.set(guildId, session)
   return session
 }

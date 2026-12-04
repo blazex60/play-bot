@@ -590,7 +590,7 @@ export class GuildPlayer {
     this.#sourcePreparer.prefetchUpcoming();
     this.#sourcePreparer.ensureIncomingPrepForUpcoming();
     this.#recordPlay(track);
-    this.#onTrackStart?.(track.videoId);
+    this.#onTrackStart?.(track.videoId, track);
   }
 
   #resolvePlaybackDurationSec(track) {
@@ -726,7 +726,7 @@ export class GuildPlayer {
     this.#sourcePreparer.prefetchUpcoming();
     this.#sourcePreparer.ensureIncomingPrepForUpcoming();
     this.#recordPlay(this.#queue.current);
-    this.#onTrackStart?.(this.#queue.current?.videoId);
+    this.#onTrackStart?.(this.#queue.current?.videoId, this.#queue.current);
 
     if (outgoingTemp) {
       await cleanupTempFile(outgoingTemp);
@@ -821,7 +821,7 @@ export class GuildPlayer {
     this.#sourcePreparer.prefetchUpcoming();
     this.#sourcePreparer.ensureIncomingPrepForUpcoming();
     this.#recordPlay(nextTrack);
-    this.#onTrackStart?.(nextTrack.videoId);
+    this.#onTrackStart?.(nextTrack.videoId, nextTrack);
 
     if (outgoingTemp) {
       await cleanupTempFile(outgoingTemp);

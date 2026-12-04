@@ -116,3 +116,13 @@ test('playbackFor: stop invalidates the stopped session at stop start — never 
   assert.equal(sessionB.planToken, 0)
   assert.deepEqual(cancelled, ['A:g'])
 })
+
+test('recordPlayedVideoId: also keeps title and channel for song-level exclusion', () => {
+  const session = { recentPlayedVideoIds: [] }
+  recordPlayedVideoId(session, 'v1', { title: 'Song', channel: 'Ch' })
+  recordPlayedVideoId(session, 'v2')
+  assert.deepEqual(session.recentPlayedTracks, [
+    { videoId: 'v1', title: 'Song', channel: 'Ch' },
+    { videoId: 'v2', title: null, channel: null },
+  ])
+})
