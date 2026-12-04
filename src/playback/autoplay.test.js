@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   AUTOPLAY_FALLBACK_SEEDS,
+  averageNormalizedWeights,
+  HARD_RECENT_BLOCK,
   AUTOPLAY_RELATED_TIMEOUT_MS,
   buildDecayedVector,
   formatAutoAddNotification,
@@ -567,5 +569,145 @@ test('planAutoTrack applies the tempo preference to the related candidates', asy
       now: NOW,
     })
     assert.equal(result.videoId, 'related-2')
+  })
+})
+
+// --- issue #62: repeats and weight bias -----------------------------------
+
+function autoArgs(extra) {
+  return {
+    guildId: 'g1',
+    channel: makeChannel(['u1']),
+    lastTrack: { videoId: 'last' },
+    webClient: makeWebClient({}),
+    now: NOW,
+    ...extra,
+  }
+}
+
+test('averageNormalizedWeights: each user counts as one vote regardless of play count', () => {
+  const heavy = new Map([['A', 100]])
+  const light = new Map([['B', 2]])
+  const combined = averageNormalizedWeights([heavy, light, new Map()])
+  assert.equal(combined.get('A'), 0.5)
+  assert.equal(combined.get('B'), 0.5)
+})
+
+test('planAutoTrack: a heavy listener no longer outweighs everyone else', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', true)
+    // u1 played "Heavy" 30 times; u2 and u3 each played "Shared" a few times.
+    const history = {
+      u1: Array.from({ length: 30 }, () => ({ videoId: 'h', channel: 'Heavy', playedAt: NOW })),
+      u2: [{ videoId: 's1', channel: 'Shared', playedAt: NOW }, { videoId: 's2', channel: 'Shared', playedAt: NOW }],
+      u3: [{ videoId: 's3', channel: 'Shared', playedAt: NOW }],
+    }
+    const resolveRelatedFn = async () => [makeCandidate('heavy-song', { channel: 'Heavy' }), makeCandidate('shared-song', { channel: 'Shared' })]
+    const result = await planAutoTrack(autoArgs({ channel: makeChannel(['u1', 'u2', 'u3']), webClient: makeWebClient(history), resolveRelatedFn }))
+    assert.equal(result.videoId, 'shared-song', 'two of three members prefer Shared')
+  })
+})
+
+test('planAutoTrack: another upload of a recently played song is excluded', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    const resolveRelatedFn = async () => [
+      makeCandidate('idol-topic', { title: 'アイドル', channel: 'YOASOBI - Topic' }),
+      makeCandidate('fresh', { title: '群青', channel: 'YOASOBI - Topic' }),
+    ]
+    const result = await planAutoTrack(autoArgs({
+      resolveRelatedFn,
+      recentVideoIds: ['idol-mv', 'last'],
+      recentTracks: [
+        { videoId: 'idol-mv', title: 'YOASOBI「アイドル」 Official Music Video', channel: 'Ayase / YOASOBI' },
+        { videoId: 'last', title: 'Something', channel: 'Other' },
+      ],
+    }))
+    assert.equal(result.videoId, 'fresh')
+  })
+})
+
+test('planAutoTrack: when only recent plays remain, picks the one played longest ago outside the hard block', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    // 30 plays: old-0 (oldest) ... recent ones; 'last' is the newest.
+    const recentVideoIds = [...Array.from({ length: 29 }, (_, i) => `p${i}`), 'last']
+    // Ranked first is a very recent play; the old ones come later in the list.
+    const resolveRelatedFn = async () => [makeCandidate('p28'), makeCandidate('p27'), makeCandidate('p5'), makeCandidate('p2')]
+    const result = await planAutoTrack(autoArgs({ resolveRelatedFn, recentVideoIds }))
+    assert.equal(result.videoId, 'p2')
+  })
+})
+
+test('planAutoTrack: the hard block keeps the same few songs from alternating', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    // A tiny closed world: every mix returns the same 25 songs in one order.
+    const universe = Array.from({ length: 25 }, (_, i) => makeCandidate(`s${i}`))
+    const resolveRelatedFn = async () => universe
+    const recentVideoIds = []
+    let lastTrack = { videoId: 'start' }
+    recentVideoIds.push('start')
+    const picks = []
+    for (let round = 0; round < 60; round++) {
+      const track = await planAutoTrack(autoArgs({ lastTrack, resolveRelatedFn, recentVideoIds: [...recentVideoIds] }))
+      picks.push(track.videoId)
+      recentVideoIds.push(track.videoId)
+      lastTrack = track
+    }
+    for (let i = 0; i < picks.length; i++) {
+      const previous = picks.lastIndexOf(picks[i], i - 1)
+      if (i > 0 && previous >= 0) assert.ok(i - previous > HARD_RECENT_BLOCK, `${picks[i]} repeated after ${i - previous} plays`)
+    }
+  })
+})
+
+test('planAutoTrack: a channel that supplied the last plays in a row is moved back', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    const resolveRelatedFn = async () => [makeCandidate('same-ch', { channel: 'Run' }), makeCandidate('other-ch', { channel: 'Other' })]
+    const result = await planAutoTrack(autoArgs({
+      lastTrack: { videoId: 'last', channel: 'Run' },
+      resolveRelatedFn,
+      recentVideoIds: ['a', 'last'],
+      recentTracks: [{ videoId: 'a', title: 'A', channel: 'Run' }, { videoId: 'last', title: 'L', channel: 'Run' }],
+    }))
+    assert.equal(result.videoId, 'other-ch')
+  })
+})
+
+test('planAutoTrack: members\' own favourites are tried as seeds before relaxing the exclusion', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', true)
+    const history = { u1: [{ videoId: 'fav', channel: 'C', playedAt: NOW }] }
+    const calls = []
+    const resolveRelatedFn = async (videoId) => {
+      calls.push(videoId)
+      if (videoId === 'fav') return [makeCandidate('fresh-from-fav')]
+      return [makeCandidate('r1')]
+    }
+    const result = await planAutoTrack(autoArgs({ webClient: makeWebClient(history), resolveRelatedFn, recentVideoIds: ['r1', 'last'] }))
+    assert.equal(result.videoId, 'fresh-from-fav')
+    assert.deepEqual(calls, ['last', 'r1', 'fav'])
+  })
+})
+
+test('planAutoTrack: related lists are cached per session and reused without a lookup', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    const relatedCache = new Map()
+    let lookups = 0
+    const resolveRelatedFn = async () => { lookups++; return [makeCandidate('a'), makeCandidate('b')] }
+    const first = await planAutoTrack(autoArgs({ resolveRelatedFn, relatedCache, recentVideoIds: ['last'] }))
+    const second = await planAutoTrack(autoArgs({ resolveRelatedFn, relatedCache, recentVideoIds: ['last', first.videoId] }))
+    assert.equal(lookups, 1)
+    assert.notEqual(second.videoId, first.videoId)
   })
 })

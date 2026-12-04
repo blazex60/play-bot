@@ -80,7 +80,7 @@ export function createQueueExhaustionHandler({
       const voiceChannel = guild.channels.cache.get(connection.joinConfig.channelId)
       if (!voiceChannel) return false
 
-      const autoTrack = await planAutoTrack({ guildId, guild, channel: voiceChannel, queue, lastTrack, webClient, recentVideoIds: session.recentPlayedVideoIds })
+      const autoTrack = await planAutoTrack({ guildId, guild, channel: voiceChannel, queue, lastTrack, webClient, recentVideoIds: session.recentPlayedVideoIds, recentTracks: session.recentPlayedTracks, relatedCache: session.relatedCache })
       if (isStale()) return false
       if (autoTrack) {
         // A manual /play may have already re-filled and started the queue
