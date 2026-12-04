@@ -24,6 +24,8 @@ test('songKeys: upload labels in brackets and at the end are ignored', () => {
 test('songKeys: live, cover and other recordings stay different songs', () => {
   assert.ok(!same({ title: 'Ado - うっせぇわ (Live)', channel: 'Ado' }, { title: 'うっせぇわ', channel: 'Ado - Topic' }))
   assert.ok(!same({ title: 'Lemon (Cover)', channel: 'someone' }, { title: 'Lemon', channel: 'Kenshi Yonezu - Topic' }))
+  assert.ok(!same({ title: 'YOASOBI「アイドル」 (Live)', channel: 'YOASOBI' }, { title: 'アイドル', channel: 'YOASOBI - Topic' }))
+  assert.ok(same({ title: 'YOASOBI「アイドル」 (Live)', channel: 'YOASOBI' }, { title: 'YOASOBI - アイドル (Live)', channel: 'x' }))
 })
 
 test('songKeys: different songs by one artist do not collide on the artist name', () => {

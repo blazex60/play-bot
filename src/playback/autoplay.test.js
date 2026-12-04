@@ -711,3 +711,26 @@ test('planAutoTrack: related lists are cached per session and reused without a l
     assert.notEqual(second.videoId, first.videoId)
   })
 })
+
+test('planAutoTrack: after the budget runs out, later cached seeds are still used', async () => {
+  await withTempSettings(async () => {
+    await setAutoplayMode('g1', 'auto')
+    await setPersonalize('g1', false)
+    let clock = 0
+    const relatedCache = new Map([['r1', { candidates: [makeCandidate('cached-fresh')], at: 0 }]])
+    const calls = []
+    const resolveRelatedFn = async (videoId) => {
+      calls.push(videoId)
+      clock += 30_000 // the first lookup eats the whole budget
+      return [makeCandidate('last')]
+    }
+    const result = await planAutoTrack(autoArgs({
+      resolveRelatedFn,
+      relatedCache,
+      recentVideoIds: ['r1', 'r2', 'last'],
+      nowMs: () => clock,
+    }))
+    assert.deepEqual(calls, ['last'], 'r2 is uncached and skipped once the budget is gone')
+    assert.equal(result.videoId, 'cached-fresh')
+  })
+})

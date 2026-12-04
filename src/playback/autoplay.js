@@ -322,8 +322,9 @@ export async function planAutoTrack({ guildId, channel, lastTrack, webClient, no
     const remaining = deadline - nowMs()
     const isCached = relatedCache?.has(seedVideoId) && nowMs() - relatedCache.get(seedVideoId).at < RELATED_CACHE_TTL_MS
     if (!isCached && remaining < AUTOPLAY_MIN_LOOKUP_MS) {
+      // Keep scanning: a later seed may still have a cached list.
       attempts.push({ seedVideoId, skipped: 'budget_exhausted' })
-      break
+      continue
     }
     const { candidates, cached } = await fetchRelatedCached(resolveRelatedFn, seedVideoId, {
       limit: 20,

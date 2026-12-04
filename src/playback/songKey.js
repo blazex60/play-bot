@@ -24,6 +24,11 @@ const BRACKETS = [['(', ')'], ['[', ']'], ['【', '】'], ['〔', '〕'], ['{', 
 // Quote pairs whose content is usually the song title itself.
 const QUOTES = [['『', '』'], ['「', '」'], ['"', '"'], ['“', '”']]
 
+// Words that mark a different *recording* of a song. When a title carries
+// one, every key taken from it keeps it, so "YOASOBI「アイドル」 (Live)" never
+// reduces to the plain "アイドル" of the studio upload.
+const RECORDING_QUALIFIERS = /\b(live|cover|remix|acoustic|instrumental|karaoke|remaster(?:ed)?|piano ver|orchestra ver)\b|(ライブ|カバー|歌ってみた|弾いてみた|リミックス|アコースティック|インスト|カラオケ|ピアノ ?ver)/g
+
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -102,14 +107,16 @@ export function songKeys(title, { channel = null, artistKeys = [] } = {}) {
   const artists = new Set([...artistKeys].filter(Boolean))
   const ownArtist = artistKeyFromChannel(channel)
   if (ownArtist) artists.add(ownArtist)
+  const core = stripUploadLabels(title)
+  const qualifiers = [...new Set([...core.matchAll(RECORDING_QUALIFIERS)].map((match) => compact(match[0])))]
   const add = (part) => {
-    const key = compact(part)
+    let key = compact(part)
+    if (key.length >= 2) for (const qualifier of qualifiers) if (!key.includes(qualifier)) key += qualifier
     // Very short keys ("a", "1") collide too easily to be useful.
     if (key.length < 2 || artists.has(key)) return
     keys.add(key)
   }
 
-  const core = stripUploadLabels(title)
   add(core)
 
   for (const [open, close] of QUOTES) {
