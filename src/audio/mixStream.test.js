@@ -1581,3 +1581,40 @@ test('MixStream startStemCrossfade rejects and destroys every source when one al
     mix.endMixer();
   }
 });
+
+test('MixStream holds a reconnecting stream source on silence past the underrun limit (issue #65)', async () => {
+  const mix = new MixStream();
+  const errors = [];
+  mix.on('sourceerror', (err) => errors.push(err.message));
+  const source = new EventEmitter();
+  source.available = 0;
+  source.ended = false;
+  source.error = null;
+  source.reconnecting = true;
+  source.read = () => null;
+  source.destroy = () => {};
+
+  // No piped sink: an underrunning current source pushes silence without
+  // pacing, so a flowing consumer would spin. Pull frames by hand instead.
+  const originalNow = Date.now;
+  try {
+    assert.equal(mix.setCurrent(source), true);
+    await new Promise((resolve) => setImmediate(resolve));
+    const start = originalNow();
+    Date.now = () => start + MAX_UNDERRUN_MS + 1_000;
+    mix.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(errors, []);
+
+    // Once the source stops reconnecting, the normal underrun limit applies.
+    source.reconnecting = false;
+    Date.now = () => start + MAX_UNDERRUN_MS * 2 + 2_000;
+    mix.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /underrun exceeded/);
+  } finally {
+    Date.now = originalNow;
+    mix.endMixer();
+  }
+});

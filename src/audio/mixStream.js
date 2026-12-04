@@ -523,7 +523,11 @@ export class MixStream extends Readable {
       if (!this.#underrunSince) {
         this.#underrunSince = Date.now();
       }
-      if (Date.now() - this.#underrunSince >= MAX_UNDERRUN_MS) {
+      // Issue #65: a long stream source that got cut off re-resolves itself
+      // (PcmSource.reconnecting). Hold the track on silence meanwhile instead
+      // of failing it; the source ends/errors on its own if reconnect gives up.
+      const sourceReconnecting = this.#current?.reconnecting === true && !this.#incoming;
+      if (!sourceReconnecting && Date.now() - this.#underrunSince >= MAX_UNDERRUN_MS) {
         this.emit('sourceerror', new Error(`underrun exceeded ${MAX_UNDERRUN_MS}ms`));
         this.#pendingRead = false;
         return;

@@ -107,6 +107,7 @@ resolveAudioStream(url) → yt-dlp stdout → ffmpeg s16le (PcmSource)
 
 - **yt-dlp の stdout を ffmpeg にパイプして s16le にする** — `yt-dlp --get-url` で URL 文字列を取得して FFmpeg に渡す方式は、googlevideo URL へのアクセスに必要なヘッダーが揃わず音声がストールする。`yt-dlp -o -` で stdout にパイプし、`PcmSource` が ffmpeg で PCM 化する
 - **`StreamType.Raw`** — セッション中ずっと生きる単一の `MixStream` を 1 度だけ resource 化する。曲送りは `AudioPlayerStatus.Idle` ではなく `MixStream` の `trackend` / クロスフェード完了で駆動する
+- **長時間ストリームは途中で切れたら続きから張り直す** — 尺が分かっているストリームソースが、終わりの 30 秒より前に終了・エラー・6 秒以上の無通信になったら、それまでに出力した位置から `--download-sections` で yt-dlp を張り直す（1 ソースあたり最大 10 回、`STREAM_RESUME_DEFAULTS`、`src/audio/pcmSource.js`）。張り直し中は `PcmSource.reconnecting` が true になり、`MixStream` はアンダーラン上限で曲を落とさず無音でつなぐ。issue #65（6 時間の動画が約 1 時間半で止まる）の対策。YouTube 側の接続切れが原因と推測しているが未確認なので、`audio.stream.*` / `media.ytdlp.stream_*` のログで確認する
 - **normalize は再生経路で強制** — クロスフェード品質のため、尺が分かる長さ制限内の曲は loudnorm + 無音トリムを適用する。尺不明（ライブ等）と 30 分超はストリームソースへ。失敗時も未正規化のストリームソースへフォールバックする
 
 ### ウォッチドッグ (`src/playback/player.js`)
