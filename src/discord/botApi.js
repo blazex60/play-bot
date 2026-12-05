@@ -5,6 +5,7 @@ const log = getLogger('bot-api');
 
 import { getOrCreateSession, bumpGuildPlanTokens, playbackFor, resolveGuildSessionEntry } from '../playback/sessions.js';
 import { recommendHooks } from './recommendHooks.js';
+import { findSessionInChannel, pickFreeBot } from './botPool.js';
 import { resolveWebPermission } from './webPermission.js';
 import {
   getGuildSettings,
@@ -362,7 +363,13 @@ export function buildBotApi({
     }
 
     const { guild, member } = await fetchMember(client, guildId, userId);
-    const existing = resolveMemberSessionEntry(sessions, guildId, member);
+    // In a VC: the bot already there, else a new session from a free bot.
+    // Not in a VC: the guild's existing session (admins may feed it from
+    // anywhere; requireAllowed rejects everyone else).
+    const memberChannelId = member?.voice?.channelId ?? null;
+    const existing = memberChannelId
+      ? findSessionInChannel(sessions, guildId, memberChannelId)
+      : resolveMemberSessionEntry(sessions, guildId, member);
     if (existing) {
       const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play', member, target: existing });
       if (!permission) return;
@@ -385,7 +392,12 @@ export function buildBotApi({
       return;
     }
 
-    const session = await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
+    const picked = pickFreeBot({ sessions, guildId, channelId: channel.id, fallbackGuild: guild });
+    if (!picked) {
+      reply.code(409).send({ error: 'no_free_bot' });
+      return;
+    }
+    const session = await getOrCreateSessionFn({ botId: picked.botId, guildId, guild: picked.guild ?? guild, textGuild: guild, channel, recommendHooks });
     return enqueueTracks(playback, guildId, session.key, tracks);
   });
 

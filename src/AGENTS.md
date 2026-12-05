@@ -11,7 +11,7 @@ Bot 本体のソース。レイヤー分離された構成: `discord/`（Discord
 
 | Directory | Purpose |
 |-----------|---------|
-| `discord/` | Discord adapter。`main.js`（bot エントリーポイント）、`deploy.js`、`commands/`、interaction ハンドラ（`queueEditorInteractions.js`/`recommendFlow.js`/`queueEditorView.js`/`views.js`）、`recommendHooks.js`（playback へ注入する recommend 関数束）、`permissions.js`/`webPermission.js`、loopback internal API `botApi.js` |
+| `discord/` | Discord adapter。`main.js`（bot エントリーポイント）、`deploy.js`、`commands/`、interaction ハンドラ（`queueEditorInteractions.js`/`recommendFlow.js`/`queueEditorView.js`/`views.js`）、`recommendHooks.js`（playback へ注入する recommend 関数束）、`permissions.js`/`webPermission.js`、loopback internal API `botApi.js`、複数 Bot 対応の `botConfig.js`（`data/bots.json` 読み込み）/`botPool.js`（ログイン中 Bot の一覧と空き Bot の選択） |
 | `playback/` | 再生ドメイン。`playbackService.js`（adapters 用の in-process facade）、`sessions.js`（SessionManager: VC セッション共有状態）、`sessionAccessors.js`（session フィールドの read-only ヘルパー）、`player.js`（GuildPlayer）、`queue.js`（GuildQueue）、`queueExhaustion.js`、`autoplay.js`（個人化/おすすめ選出）、`player/`（player 補助: `analysisCoordinator.js`・`playbackWatchdog.js`・`sourcePreparer.js`・`transitionCoordinator.js`・`mixerPipeline.js`・`queueAdvancement.js`・`playbackDrive.js`・`playbackPolicy.js`・`test-helpers.js`） |
 | `media/` | メディア取得。`search.js`（yt-dlp spawn: 検索/メタデータ/ストリーム解決） |
 | `audio/` | 音声基盤。`normalize.js`（loudnorm プリフェッチ）、`mixStream.js`、`pcmSource.js`、解析（`trackAnalysis`/`beatmixTransition`/`phraseAnalysis`/`downbeatAnalysis`/`keyAnalysis`/`vocalActivity`）、ステム（`stemCache`/`stemTransition`/`stemPrefetch`）、`tempo.js`、`analysisQueue.js` |

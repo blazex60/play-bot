@@ -4,10 +4,35 @@ import { searchYoutube, resolveMetadata, isPlaylistUrl, resolveFlatPlaylist, PLA
 import { createSearchResultComponents } from '../views.js'
 import { recommendHooks } from '../recommendHooks.js'
 import { getOrCreateSession, pendingStore, playbackFor, webClient } from '../../playback/sessions.js'
-import { checkSameVoiceChannel, checkCommandAllowed, replyFlags, sendVisibleFollowUp, resolveInteractionSession } from '../permissions.js'
+import { checkSameVoiceChannel, checkCommandAllowed, replyFlags, sendVisibleFollowUp } from '../permissions.js'
+import { findSessionInChannel, pickFreeBot, NO_FREE_BOT_MESSAGE } from '../botPool.js'
 import { fmtDuration } from '../../shared/format.js'
 import { resolveAdminRoleId } from '../../shared/settings.js'
 
+
+class NoFreeBotError extends Error {
+  constructor() {
+    super(NO_FREE_BOT_MESSAGE)
+    this.code = 'NO_FREE_BOT'
+  }
+}
+
+// The bot already in `channel` keeps playing there; otherwise the first free
+// bot (pool order) joins. Text the session posts on its own (idle-leave,
+// autoplay notices, recommend prompts) always goes through the main bot's
+// guild, the one this interaction arrived on.
+async function joinOrReuseSession(interaction, sessions, channel) {
+  const base = { guildId: interaction.guildId, textGuild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks }
+  const existing = findSessionInChannel(sessions, interaction.guildId, channel.id)
+  if (existing) return getOrCreateSession({ ...base, botId: existing.session.botId, guild: interaction.guild })
+  const picked = pickFreeBot({ sessions, guildId: interaction.guildId, channelId: channel.id, fallbackGuild: interaction.guild })
+  if (!picked) throw new NoFreeBotError()
+  return getOrCreateSession({ ...base, botId: picked.botId, guild: picked.guild ?? interaction.guild })
+}
+
+function joinFailureMessage(err) {
+  return err?.code === 'NO_FREE_BOT' ? NO_FREE_BOT_MESSAGE : `❌ VCへの接続に失敗しました: ${err.message}`
+}
 
 export default {
   data: new SlashCommandBuilder()
@@ -30,11 +55,14 @@ export default {
       return false
     }
     const channel = member.voice.channel
-    const existing = resolveInteractionSession(interaction, sessions)
-    if (!checkSameVoiceChannel(interaction, existing?.session)) return false
-    // Reuse the bot already in the caller's VC; otherwise the main bot joins
-    // (picking a free sub bot comes with multi-bot login).
-    const botId = existing?.session?.botId
+    const existing = findSessionInChannel(sessions, interaction.guildId, channel.id)
+    if (!checkSameVoiceChannel(interaction, existing?.session ?? null)) return false
+    // Fail fast when no bot can join; the join below re-checks, since another
+    // /play may take the last free bot while this one resolves metadata.
+    if (!existing && !pickFreeBot({ sessions, guildId: interaction.guildId, channelId: channel.id, fallbackGuild: interaction.guild })) {
+      await interaction.reply({ content: NO_FREE_BOT_MESSAGE, flags: MessageFlags.Ephemeral })
+      return false
+    }
 
     // URL直接再生は play の表示設定に従ってdefer(ephemeralは defer 時点で
     // 固定され、後から followUp で覆せないため)。キーワード検索は常に
@@ -64,10 +92,10 @@ export default {
 
         let session
         try {
-          session = await getOrCreateSession({ botId, guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+          session = await joinOrReuseSession(interaction, sessions, channel)
         } catch (err) {
           await interaction.deleteReply().catch(() => {})
-          await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
+          await sendVisibleFollowUp(interaction, joinFailureMessage(err), { flags: MessageFlags.Ephemeral })
           return false
         }
 
@@ -94,10 +122,10 @@ export default {
 
       let session
       try {
-        session = await getOrCreateSession({ botId, guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+        session = await joinOrReuseSession(interaction, sessions, channel)
       } catch (err) {
         await interaction.deleteReply().catch(() => {})
-        await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
+        await sendVisibleFollowUp(interaction, joinFailureMessage(err), { flags: MessageFlags.Ephemeral })
         return false
       }
 
@@ -153,8 +181,8 @@ export default {
         logSelect(false, 'blocked')
         return
       }
-      const clickExisting = resolveInteractionSession(buttonInteraction, sessions)
-      if (!checkSameVoiceChannel(buttonInteraction, clickExisting?.session)) {
+      const clickChannelId = buttonInteraction.member?.voice?.channelId ?? null
+      if (!checkSameVoiceChannel(buttonInteraction, findSessionInChannel(sessions, interaction.guildId, clickChannelId)?.session ?? null)) {
         logSelect(false, 'not_in_voice')
         return
       }
@@ -186,9 +214,9 @@ export default {
       }
       let session
       try {
-        session = await getOrCreateSession({ botId: clickExisting?.session?.botId, guildId: interaction.guildId, guild: interaction.guild, channel: liveChannel, textChannelId: interaction.channelId, recommendHooks })
+        session = await joinOrReuseSession(interaction, sessions, liveChannel)
       } catch (err) {
-        await interaction.followUp({ content: `❌ VCへの接続に失敗しました: ${err.message}`, flags: MessageFlags.Ephemeral })
+        await interaction.followUp({ content: joinFailureMessage(err), flags: MessageFlags.Ephemeral })
         logSelect(false, err.message)
         return
       }

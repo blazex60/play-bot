@@ -101,7 +101,9 @@ export async function importRoutes(app, { db, botClient, services } = {}) {
       }).catch((error) => {
         if (error.statusCode === 409 || error.status === 409 || error.code === 'user_not_in_voice') {
           error.statusCode = 409
-          error.publicMessage = '先にVCに参加してください'
+          error.publicMessage = error.body?.error === 'no_free_bot'
+            ? '空いているBotがありません。どれかのBotが退出してから、もう一度お試しください'
+            : '先にVCに参加してください'
         }
         throw error
       })
