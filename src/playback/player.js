@@ -566,7 +566,7 @@ export class GuildPlayer {
       if (evaluated) {
         this.#logTransitionPlanFn(evaluated);
       } else {
-        this.#logGaplessTransitionFn({ outgoingTrack: gaplessFrom, incomingTrack: track });
+        this.#logGaplessTransitionFn({ outgoingTrack: gaplessFrom, incomingTrack: track, guildId: this.#guildId });
       }
     }
     this.#transitions.resetSessionTempoFor(track);
@@ -670,11 +670,11 @@ export class GuildPlayer {
     // Codex review (PR #43, round 4): prefer a fresh evaluation of this
     // exact pair over the generic stub, same reasoning as #playNextMixer's
     // own gapless log site.
-    const evaluated = this.#transitions.takeMatchingEvaluatedTransition(current, next, entrySec);
+    const evaluated = this.#transitions.takeMatchingEvaluatedTransition(current, next, entrySec, tempoRatio);
     if (evaluated) {
       this.#logTransitionPlanFn(evaluated);
     } else {
-      this.#logGaplessTransitionFn({ outgoingTrack: current, incomingTrack: next }, { kind: 'snap-handoff' });
+      this.#logGaplessTransitionFn({ outgoingTrack: current, incomingTrack: next, guildId: this.#guildId }, { kind: 'snap-handoff' });
     }
 
     this.#sourcePreparer.takePreparedIncomingEntry();

@@ -697,6 +697,7 @@ export class TransitionCoordinator {
         // further down — same instance field, same tick, nothing mutates
         // it in between.
         outgoingTempoRatio: this.sessionTempo.tempoRatio ?? 1,
+        guildId: this.#guildId ?? null,
       });
       // Codex review (PR #43, round 8): several awaits above
       // (#getCachedAnalysis() x2, #probeTempoBackendFn(), the stem-cache
@@ -1044,6 +1045,13 @@ export class TransitionCoordinator {
         // alignment that was never actually executed.
         transitionPlanReport.entry.bar = null;
       }
+      // Same reconciliation for the incoming tempo ratio: a TRACK-loop or
+      // unhonored-tempo downgrade plays the incoming source unstretched, so
+      // the planned ratio must not be logged as if it had been heard.
+      transitionPlanReport.tempo = {
+        ...transitionPlanReport.tempo,
+        incomingRatio: pendingSessionTempo?.tempoRatio ?? 1,
+      };
 
       // Set promotion state BEFORE calling startCrossfade()/
       // startStemCrossfade(): if the outgoing source is already at EOF, the
@@ -1112,6 +1120,7 @@ export class TransitionCoordinator {
         stemCache: { ...report.stemCache },
         exit: report.exit ? { ...report.exit } : report.exit,
         entry: report.entry ? { ...report.entry } : report.entry,
+        tempo: report.tempo ? { ...report.tempo } : report.tempo,
       },
     };
   }
@@ -1137,8 +1146,10 @@ export class TransitionCoordinator {
    *   exit point — the outgoing track actually ran to its own natural
    *   EOF here, not the planned exit, and neither call site has that
    *   native EOF timestamp on hand to report precisely.
+   * @param {number} [incomingTempoRatio] the stretch the incoming source
+   *   was actually started with (1 when it plays unstretched).
    */
-  takeMatchingEvaluatedTransition(outgoingTrack, incomingTrack, entrySec = 0) {
+  takeMatchingEvaluatedTransition(outgoingTrack, incomingTrack, entrySec = 0, incomingTempoRatio = 1) {
     const stashed = this.lastEvaluatedTransitionReport;
     this.lastEvaluatedTransitionReport = null;
     if (!stashed) return null;
@@ -1159,6 +1170,9 @@ export class TransitionCoordinator {
     if (report.selected !== 'gapless') report.downgradedFrom = report.selected;
     report.selected = 'gapless';
     report.entry.sec = entrySec;
+    // The tempo the incoming source actually plays at (1 for a fresh,
+    // unstretched playNext() source), not the evaluated plan's ratio.
+    if (report.tempo) report.tempo.incomingRatio = incomingTempoRatio;
     // Codex review (PR #43, round 8): entrySec===0 does not mean bar 0 was
     // detected/aligned — a hard handoff performs no bar alignment at all,
     // it just starts the file at whatever native offset it started at.

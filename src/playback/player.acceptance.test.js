@@ -14,6 +14,7 @@ import { FRAME_BYTES } from '../audio/fade.js';
 import { PcmSource } from '../audio/pcmSource.js';
 import { ANALYSIS_VERSION } from '../audio/trackAnalysis.js';
 import { planBeatSyncedTransition } from '../audio/beatmixTransition.js';
+import { toStructuredMixPlan } from '../audio/transitionLog.js';
 import { createAnalysisQueue } from '../audio/analysisQueue.js';
 import {
   configureSettingsPathForTest,
@@ -1259,6 +1260,7 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
     'test invariant: expected the fixture\'s BPM mismatch to require a tempo filter',
   );
 
+  const logCalls = [];
   const { player, queue } = makePlayer({
     trackDuration: 8,
     track: createTrack({ title: 'Track A', webpageUrl: 'https://example.com/a', duration: 8, videoId: 'vid-a' }),
@@ -1270,6 +1272,7 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
       if (track.videoId === 'vid-b') source.tempoHonored = false;
       return source;
     },
+    logTransitionPlanFn: (report) => logCalls.push(report),
   });
   queue.add(createTrack({ title: 'Track B', webpageUrl: 'https://example.com/b', duration: 8, videoId: 'vid-b' }));
 
@@ -1285,6 +1288,10 @@ test('acceptance (mixer): an unhonored beatmix with a zero entry offset still do
     'crossfade',
     'expected the zero-entry beatmix to still downgrade out of bar-envelope mode once its tempo filter went unhonored',
   );
+  // The logged incoming tempo must be what was actually played (unstretched),
+  // not the planned beatmix's stretch ratio.
+  assert.equal(logCalls.length, 1);
+  assert.equal(logCalls[0].tempo.incomingRatio, 1);
 
   await player.stop();
 });
@@ -1575,6 +1582,12 @@ test('acceptance (mixer): TRACK loop mode\'s stem-mix -> bestNonStemPlan downgra
     `test invariant: expected the report to record a downgrade away from stem-mix, got downgradedFrom=${report.downgradedFrom}`);
   assert.equal(report.exit.sec, 8.1,
     `expected the report's exit to be refreshed to bestNonStemPlan's own exit (8.1), not left describing the original stem-mix plan's exit (1.0), got ${report.exit.sec}`);
+  // The structured mix_plan log carries the guild and both video ids, and
+  // drops the planned stem-mix's bar automation since it never played.
+  const structured = toStructuredMixPlan(report);
+  assert.equal(structured.guildId, 'guild-1');
+  assert.equal(structured.from.videoId, 'vid-a');
+  assert.equal(structured.mixZone, null);
 
   await player.stop();
 });
