@@ -226,7 +226,7 @@ export async function playlistsRoutes(app, {
       // wrongly 403 a user who is simply starting playback for the first time.
       const state = await botClient.state(guildId, user.discordId)
       if (state?.active) {
-        await requireBotPermission({ botClient, guildId, userId: user.discordId })
+        await requireBotPermission({ botClient, guildId, userId: user.discordId, intent: 'enqueue' })
       }
       // Unlike the bot-permission check above, the 'play' command permission
       // isn't about VC co-presence — it applies whether or not a session

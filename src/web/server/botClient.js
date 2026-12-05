@@ -59,8 +59,11 @@ export function createBotClient({ baseUrl, token, fetchImpl = globalThis.fetch }
     // userId (optional) lets the bot report the session of the bot in that
     // user's VC — the same one /control and /queue act on for them.
     state: (guildId, userId) => request(`/state/${encodeURIComponent(guildId)}${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`),
-    permission: ({ guildId, userId }) => {
+    // intent 'enqueue' asks about adding tracks (import / saved playlist),
+    // which may start a new bot in the caller's own VC.
+    permission: ({ guildId, userId, intent }) => {
       const search = new URLSearchParams({ guildId, userId })
+      if (intent) search.set('intent', intent)
       return request(`/permission?${search.toString()}`)
     },
     control: (guildId, action, body) =>

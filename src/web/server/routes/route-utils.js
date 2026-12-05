@@ -20,14 +20,17 @@ export async function callBot(botClient, method, path, body) {
   throw new Error('botClient must expose request(method, path, body), get(path), or post(path, body)')
 }
 
-async function fetchPermission({ botClient, guildId, userId }) {
+async function fetchPermission({ botClient, guildId, userId, intent }) {
   return typeof botClient?.permission === 'function'
-    ? botClient.permission({ guildId, userId })
-    : callBot(botClient, 'GET', `/permission?guildId=${encodeURIComponent(guildId)}&userId=${encodeURIComponent(userId)}`)
+    ? botClient.permission({ guildId, userId, intent })
+    : callBot(botClient, 'GET', `/permission?guildId=${encodeURIComponent(guildId)}&userId=${encodeURIComponent(userId)}${intent ? `&intent=${encodeURIComponent(intent)}` : ''}`)
 }
 
-export async function requireBotPermission({ botClient, guildId, userId }) {
-  const permission = await fetchPermission({ botClient, guildId, userId })
+// intent 'enqueue' (import / saved playlist) checks against the bot in the
+// caller's own VC, so a caller in a VC with no bot yet may start a free one
+// even while another bot plays elsewhere in the guild.
+export async function requireBotPermission({ botClient, guildId, userId, intent }) {
+  const permission = await fetchPermission({ botClient, guildId, userId, intent })
 
   if (!permission?.basic && !permission?.extended) {
     const error = new Error('Forbidden')

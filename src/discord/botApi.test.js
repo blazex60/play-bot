@@ -557,3 +557,23 @@ test('bot API import from a VC with no bot, while every bot is busy elsewhere, a
     assert.equal(created, false);
   });
 });
+
+test('bot API enqueue permission lets a caller in a VC with no bot start one while another bot plays elsewhere', async () => {
+  const main = { ...makeSession({ channelId: 'voice-1', key: 'main:guild-1' }), guildId: 'guild-1' };
+  await withApp({ sessions: new Map([[main.key, main]]), members: [makeMember({ channelId: 'voice-2' })] }, async app => {
+    const plain = await app.inject({ method: 'GET', url: '/permission?guildId=guild-1&userId=user-1', headers: authHeaders() });
+    assert.equal(plain.json().allowed, false, 'the plain check still refuses control of the bot in another VC');
+
+    const enqueue = await app.inject({ method: 'GET', url: '/permission?guildId=guild-1&userId=user-1&intent=enqueue', headers: authHeaders() });
+    assert.equal(enqueue.statusCode, 200);
+    assert.equal(enqueue.json().allowed, true);
+  });
+});
+
+test('bot API enqueue permission still refuses a caller outside any VC who is not an admin', async () => {
+  const main = { ...makeSession({ channelId: 'voice-1', key: 'main:guild-1' }), guildId: 'guild-1' };
+  await withApp({ sessions: new Map([[main.key, main]]), members: [makeMember({ channelId: null })] }, async app => {
+    const enqueue = await app.inject({ method: 'GET', url: '/permission?guildId=guild-1&userId=user-1&intent=enqueue', headers: authHeaders() });
+    assert.equal(enqueue.json().allowed, false);
+  });
+});

@@ -66,7 +66,7 @@ export async function importRoutes(app, { db, botClient, services } = {}) {
         return reply.code(400).send({ error: 'missing_import_request' })
       }
 
-      await requireBotPermission({ botClient, guildId, userId: user.discordId })
+      await requireBotPermission({ botClient, guildId, userId: user.discordId, intent: 'enqueue' })
       // Importing a playlist enqueues tracks the same as /play, so a user
       // denied that command must not be able to bypass it via import either.
       await requireCommandPermission({ botClient, guildId, userId: user.discordId, command: 'play' })
