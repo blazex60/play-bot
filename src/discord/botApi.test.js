@@ -525,3 +525,15 @@ test('bot API control rejects a non-admin who is in neither bot VC', async () =>
     assert.deepEqual(sub.player.calls, []);
   });
 });
+
+test('bot API state with a userId reports the session of the bot in that user VC', async () => {
+  const main = { ...makeSession({ channelId: 'voice-1', key: 'main:guild-1' }), guildId: 'guild-1' };
+  const sub = { ...makeSession({ channelId: 'voice-2', key: 'sub1:guild-1' }), guildId: 'guild-1' };
+  sub.queue.add(makeTrack('only-on-sub'));
+  const sessions = new Map([[main.key, main], [sub.key, sub]]);
+  await withApp({ sessions, members: [makeMember({ channelId: 'voice-2' })] }, async app => {
+    const response = await app.inject({ method: 'GET', url: '/state/guild-1?userId=user-1', headers: authHeaders() });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().upcoming.at(-1).title, 'only-on-sub');
+  });
+});

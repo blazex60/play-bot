@@ -56,7 +56,9 @@ export function createBotClient({ baseUrl, token, fetchImpl = globalThis.fetch }
     // expect botClient.request(method, path, body) to exist.
     request: (method, path, body) => request(path, { method, body }),
     healthz: () => request('/healthz'),
-    state: (guildId) => request(`/state/${encodeURIComponent(guildId)}`),
+    // userId (optional) lets the bot report the session of the bot in that
+    // user's VC — the same one /control and /queue act on for them.
+    state: (guildId, userId) => request(`/state/${encodeURIComponent(guildId)}${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`),
     permission: ({ guildId, userId }) => {
       const search = new URLSearchParams({ guildId, userId })
       return request(`/permission?${search.toString()}`)

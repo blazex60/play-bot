@@ -241,7 +241,14 @@ export function buildBotApi({
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state/:guildId', async (request) => {
-    return serializeSession(playback, request.params.guildId, guildSessionKey(request.params.guildId));
+    const { guildId } = request.params;
+    const userId = typeof request.query?.userId === 'string' && request.query.userId ? request.query.userId : null;
+    if (!userId) return serializeSession(playback, guildId, guildSessionKey(guildId));
+    // Same target as /control and /queue resolve for this user, so the
+    // dashboard shows (and indexes into) the queue its edits will change.
+    const member = await fetchMember(client, guildId, userId).then((r) => r.member).catch(() => null);
+    const key = member ? resolveMemberSessionEntry(sessions, guildId, member)?.key ?? null : guildSessionKey(guildId);
+    return serializeSession(playback, guildId, key);
   });
 
   app.get('/permission', async (request, reply) => {

@@ -6,7 +6,7 @@ export async function stateRoutes(app, { botClient } = {}) {
       const user = getSessionUser(request)
       if (!botClient) throw new Error('botClient is required for state routes')
       await requireBotPermission({ botClient, guildId: request.params.guildId, userId: user.discordId })
-      const state = await botClient.state(request.params.guildId)
+      const state = await botClient.state(request.params.guildId, user.discordId)
       return reply.send(state)
     } catch (error) {
       return bindRouteError(reply, error)
