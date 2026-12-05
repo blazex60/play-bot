@@ -175,7 +175,9 @@ export async function resolveRelated(videoId, { limit = 10, timeoutMs } = {}) {
   return entries.slice(0, limit).map(entry => mapEntryToTrack(entry, { requestedBy: '🔀 自動再生', requestedById: null }));
 }
 
-export function resolveAudioStream(url, { startSec } = {}) {
+const STREAM_STDERR_TAIL_CHARS = 4000;
+
+export function resolveAudioStream(url, { startSec = 0 } = {}) {
   const proc = spawn('yt-dlp', buildYtdlpArgs(
     '-f', YTDLP_AUDIO_FORMAT,
     '--hls-use-mpegts',
@@ -185,16 +187,37 @@ export function resolveAudioStream(url, { startSec } = {}) {
     '-o', '-',
     url,
   ));
+  const startedAt = Date.now();
+  // Keep only the tail: a multi-hour stream would otherwise accumulate every
+  // progress line yt-dlp prints for the whole session (issue #65).
   let stderrBuf = '';
-  proc.stderr.on('data', d => { stderrBuf += d; });
+  proc.stderr.on('data', d => { stderrBuf = (stderrBuf + d).slice(-STREAM_STDERR_TAIL_CHARS); });
   proc.on('error', err => {
     proc.stdout.destroy(err);
   });
-  proc.on('close', code => {
+  proc.on('close', (code, signal) => {
+    const fields = {
+      exitCode: code,
+      signal: signal ?? null,
+      startSec: startSec > 0.001 ? startSec : 0,
+      elapsedMs: Date.now() - startedAt,
+    };
     if (code !== 0) {
-      log.error({ event: 'media.ytdlp.stream_exited', exitCode: code, stderrTail: scrubString(stderrBuf.trim().slice(-500)) }, 'yt-dlp ストリームが異常終了');
+      // A SIGKILL from PcmSource.destroy() (skip/stop/reconnect) is expected.
+      if (signal === 'SIGKILL') {
+        log.debug({ event: 'media.ytdlp.stream_killed', ...fields }, 'yt-dlp ストリームを停止');
+      } else {
+        log.error({ event: 'media.ytdlp.stream_exited', ...fields, stderrTail: scrubString(stderrBuf.trim().slice(-500)) }, 'yt-dlp ストリームが異常終了');
+      }
       proc.stdout.destroy(new YtdlpError(stderrBuf.trim() || `yt-dlp exited ${code}`));
+      return;
     }
+    log.info({ event: 'media.ytdlp.stream_closed', ...fields }, 'yt-dlp ストリームが終了');
   });
+  // Destroying stdout alone does not stop a yt-dlp blocked on network I/O;
+  // PcmSource calls input.kill() on teardown (skip, stop, stream reconnect).
+  proc.stdout.kill = () => {
+    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+  };
   return proc.stdout;
 }
