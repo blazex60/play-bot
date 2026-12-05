@@ -5,7 +5,7 @@ const log = getLogger('bot-api');
 
 import { getOrCreateSession, bumpGuildPlanTokens, playbackFor, resolveGuildSessionEntry } from '../playback/sessions.js';
 import { recommendHooks } from './recommendHooks.js';
-import { findSessionInChannel, pickFreeBot } from './botPool.js';
+import { findSessionInChannel, joinFreeBot } from './botPool.js';
 import { resolveWebPermission } from './webPermission.js';
 import {
   getGuildSettings,
@@ -412,12 +412,17 @@ export function buildBotApi({
       return;
     }
 
-    const picked = pickFreeBot({ sessions, guildId, channelId: channel.id, fallbackGuild: guild });
-    if (!picked) {
+    const session = await joinFreeBot({
+      sessions,
+      guildId,
+      channelId: channel.id,
+      fallbackGuild: guild,
+      join: (picked) => getOrCreateSessionFn({ botId: picked.botId, guildId, guild: picked.guild ?? guild, textGuild: guild, channel, recommendHooks }),
+    });
+    if (!session) {
       reply.code(409).send({ error: 'no_free_bot' });
       return;
     }
-    const session = await getOrCreateSessionFn({ botId: picked.botId, guildId, guild: picked.guild ?? guild, textGuild: guild, channel, recommendHooks });
     return enqueueTracks(playback, guildId, session.key, tracks);
   });
 

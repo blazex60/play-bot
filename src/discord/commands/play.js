@@ -5,7 +5,7 @@ import { createSearchResultComponents } from '../views.js'
 import { recommendHooks } from '../recommendHooks.js'
 import { getOrCreateSession, pendingStore, playbackFor, webClient } from '../../playback/sessions.js'
 import { checkSameVoiceChannel, checkCommandAllowed, replyFlags, sendVisibleFollowUp } from '../permissions.js'
-import { findSessionInChannel, pickFreeBot, NO_FREE_BOT_MESSAGE } from '../botPool.js'
+import { findSessionInChannel, pickFreeBot, joinFreeBot, hasPendingJoin, NO_FREE_BOT_MESSAGE } from '../botPool.js'
 import { fmtDuration } from '../../shared/format.js'
 import { resolveAdminRoleId } from '../../shared/settings.js'
 
@@ -25,9 +25,15 @@ async function joinOrReuseSession(interaction, sessions, channel) {
   const base = { guildId: interaction.guildId, textGuild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks }
   const existing = findSessionInChannel(sessions, interaction.guildId, channel.id)
   if (existing) return getOrCreateSession({ ...base, botId: existing.session.botId, guild: interaction.guild })
-  const picked = pickFreeBot({ sessions, guildId: interaction.guildId, channelId: channel.id, fallbackGuild: interaction.guild })
-  if (!picked) throw new NoFreeBotError()
-  return getOrCreateSession({ ...base, botId: picked.botId, guild: picked.guild ?? interaction.guild })
+  const session = await joinFreeBot({
+    sessions,
+    guildId: interaction.guildId,
+    channelId: channel.id,
+    fallbackGuild: interaction.guild,
+    join: (picked) => getOrCreateSession({ ...base, botId: picked.botId, guild: picked.guild ?? interaction.guild }),
+  })
+  if (!session) throw new NoFreeBotError()
+  return session
 }
 
 function joinFailureMessage(err) {
@@ -59,7 +65,7 @@ export default {
     if (!checkSameVoiceChannel(interaction, existing?.session ?? null)) return false
     // Fail fast when no bot can join; the join below re-checks, since another
     // /play may take the last free bot while this one resolves metadata.
-    if (!existing && !pickFreeBot({ sessions, guildId: interaction.guildId, channelId: channel.id, fallbackGuild: interaction.guild })) {
+    if (!existing && !hasPendingJoin(interaction.guildId, channel.id) && !pickFreeBot({ sessions, guildId: interaction.guildId, channelId: channel.id, fallbackGuild: interaction.guild })) {
       await interaction.reply({ content: NO_FREE_BOT_MESSAGE, flags: MessageFlags.Ephemeral })
       return false
     }

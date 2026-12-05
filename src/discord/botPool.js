@@ -60,12 +60,13 @@ function canUseVoiceChannel(guild, channelId) {
  *   null when every bot is busy or unusable here.
  */
 export function pickFreeBot({ sessions, guildId, channelId, fallbackGuild = null, pool = currentPool }) {
+  const busy = (botId) => sessions.has(makeSessionKey(botId, guildId)) || isBotJoining(botId, guildId)
   if (!pool) {
     // Single-bot mode: the main bot, on the caller's own guild object.
-    return sessions.has(makeSessionKey(MAIN_BOT_ID, guildId)) ? null : { botId: MAIN_BOT_ID, guild: fallbackGuild }
+    return busy(MAIN_BOT_ID) ? null : { botId: MAIN_BOT_ID, guild: fallbackGuild }
   }
   for (const bot of pool.list()) {
-    if (sessions.has(makeSessionKey(bot.id, guildId))) continue
+    if (busy(bot.id)) continue
     const client = bot.client
     if (!client?.isReady?.()) continue
     const guild = client.guilds.cache.get(guildId)
@@ -74,6 +75,45 @@ export function pickFreeBot({ sessions, guildId, channelId, fallbackGuild = null
     return { botId: bot.id, guild }
   }
   return null
+}
+
+// A session only appears in `sessions` once its voice handshake finishes
+// (up to 30 s), so joins in flight are tracked here: a bot being joined is
+// reserved, and a second caller for the same VC waits on the same join
+// instead of starting another. Keyed by guildId:channelId.
+const pendingJoins = new Map()
+
+function isBotJoining(botId, guildId) {
+  for (const entry of pendingJoins.values()) {
+    if (entry.guildId === guildId && entry.botId === botId) return true
+  }
+  return false
+}
+
+export function hasPendingJoin(guildId, channelId) {
+  return pendingJoins.has(`${guildId}:${channelId}`)
+}
+
+/**
+ * Starts a new session in `channelId` with a free bot, reserving that bot
+ * until `join` settles. A join already in flight for the same VC is shared.
+ * @param {(picked: { botId: string, guild: object }) => Promise<object>} join
+ * @returns {Promise<object | null>} the session, or null when no bot is free
+ */
+export async function joinFreeBot({ sessions, guildId, channelId, fallbackGuild = null, pool = currentPool, join }) {
+  const channelKey = `${guildId}:${channelId}`
+  const inflight = pendingJoins.get(channelKey)
+  if (inflight) return inflight.promise
+  const picked = pickFreeBot({ sessions, guildId, channelId, fallbackGuild, pool })
+  if (!picked) return null
+  const entry = { guildId, botId: picked.botId, promise: null }
+  pendingJoins.set(channelKey, entry)
+  entry.promise = Promise.resolve().then(() => join(picked))
+  try {
+    return await entry.promise
+  } finally {
+    if (pendingJoins.get(channelKey) === entry) pendingJoins.delete(channelKey)
+  }
 }
 
 export const NO_FREE_BOT_MESSAGE = '❌ 空いているBotがありません。どれかのBotが退出してから、もう一度お試しください'
