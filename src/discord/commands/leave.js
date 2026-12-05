@@ -8,7 +8,7 @@ export default {
   async execute(interaction, sessions) {
     const session = await requireSessionInSameVoice(interaction, sessions, { emptyMessage: '❌ ボットはVCにいません' })
     if (!session) return false
-    await destroySession(sessions, interaction.guildId)
+    await destroySession(sessions, session.key)
     await interaction.reply({ content: `👋 ${interaction.member.displayName} がボットをVCから退出させました`, ...replyFlags(interaction.guildId, 'leave') })
   },
 }

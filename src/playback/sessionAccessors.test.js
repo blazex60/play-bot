@@ -63,3 +63,33 @@ test('isSessionStale is true once the session is replaced or the token bumps', (
   sessions.delete('g1')
   assert.equal(isSessionStale(sessions, 'g1', fresh, 0), true)
 })
+
+// --- Multi-bot session keys ---------------------------------------------
+
+import { MAIN_BOT_ID, makeSessionKey, guildSessionEntries, resolveGuildSessionEntry } from './sessionAccessors.js'
+
+function makeBotSession(botId, guildId, channelId) {
+  return { key: makeSessionKey(botId, guildId), botId, guildId, connection: { joinConfig: { channelId, guildId }, state: { status: 'ready' } }, planToken: 0 }
+}
+
+test('makeSessionKey joins the bot id and the guild id', () => {
+  assert.equal(makeSessionKey(MAIN_BOT_ID, 'g1'), 'main:g1')
+  assert.equal(makeSessionKey('sub1', 'g1'), 'sub1:g1')
+})
+
+test('guildSessionEntries lists only the sessions of the given guild, in join order', () => {
+  const sessions = new Map()
+  for (const s of [makeBotSession('main', 'g1', 'vc-a'), makeBotSession('main', 'g2', 'vc-x'), makeBotSession('sub1', 'g1', 'vc-b')]) sessions.set(s.key, s)
+  assert.deepEqual(guildSessionEntries(sessions, 'g1').map((e) => e.key), ['main:g1', 'sub1:g1'])
+  assert.deepEqual(guildSessionEntries(sessions, 'g3'), [])
+})
+
+test('resolveGuildSessionEntry picks the bot in the caller VC, else the guild first session', () => {
+  const sessions = new Map()
+  for (const s of [makeBotSession('main', 'g1', 'vc-a'), makeBotSession('sub1', 'g1', 'vc-b')]) sessions.set(s.key, s)
+  assert.equal(resolveGuildSessionEntry(sessions, 'g1', 'vc-b').key, 'sub1:g1')
+  assert.equal(resolveGuildSessionEntry(sessions, 'g1', 'vc-a').key, 'main:g1')
+  assert.equal(resolveGuildSessionEntry(sessions, 'g1', 'vc-elsewhere').key, 'main:g1')
+  assert.equal(resolveGuildSessionEntry(sessions, 'g1', null).key, 'main:g1')
+  assert.equal(resolveGuildSessionEntry(sessions, 'g2', 'vc-a'), null)
+})

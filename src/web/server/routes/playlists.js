@@ -224,7 +224,7 @@ export async function playlistsRoutes(app, {
       // on the bot side self-services session creation from the requester's own
       // current voice channel (see botApi.js), so requiring permission here would
       // wrongly 403 a user who is simply starting playback for the first time.
-      const state = await botClient.state(guildId)
+      const state = await botClient.state(guildId, user.discordId)
       if (state?.active) {
         await requireBotPermission({ botClient, guildId, userId: user.discordId })
       }

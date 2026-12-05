@@ -116,3 +116,15 @@ test('playbackFor: stop invalidates the stopped session at stop start — never 
   assert.equal(sessionB.planToken, 0)
   assert.deepEqual(cancelled, ['A:g'])
 })
+
+test('bumpGuildPlanTokens invalidates every bot session of the guild and no other guild', async () => {
+  const { bumpGuildPlanTokens } = await import('./sessions.js')
+  const a = { key: 'main:g1', guildId: 'g1', planToken: 0 }
+  const b = { key: 'sub1:g1', guildId: 'g1', planToken: 3 }
+  const other = { key: 'main:g2', guildId: 'g2', planToken: 0 }
+  const sessions = new Map([[a.key, a], [b.key, b], [other.key, other]])
+  bumpGuildPlanTokens(sessions, 'g1')
+  assert.equal(a.planToken, 1)
+  assert.equal(b.planToken, 4)
+  assert.equal(other.planToken, 0)
+})

@@ -8,7 +8,7 @@ export default {
   async execute(interaction, sessions) {
     const session = await requireSessionInSameVoice(interaction, sessions, { emptyMessage: '❌ 再生中の曲がありません' })
     if (!session) return false
-    if (playbackFor(sessions).resume(interaction.guildId)) {
+    if (playbackFor(sessions).resume(session.key)) {
       await interaction.reply({ content: `▶️ ${interaction.member.displayName} が再生を再開しました`, ...replyFlags(interaction.guildId, 'resume') })
     } else {
       await interaction.reply({ content: '❌ 一時停止中ではありません', flags: MessageFlags.Ephemeral })

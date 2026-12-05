@@ -1,6 +1,6 @@
 import {
   cancelRecommendations,
-  hasPendingForGuild,
+  hasPendingForSession,
   postRecommendationPrompt,
 } from './recommendFlow.js'
 
@@ -12,6 +12,6 @@ import {
 // adapter passes this object.
 export const recommendHooks = {
   cancelRecommendations,
-  hasPendingForGuild,
+  hasPendingForSession,
   postRecommendationPrompt,
 }

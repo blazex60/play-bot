@@ -1,6 +1,6 @@
 import { SlashCommandBuilder, MessageFlags } from 'discord.js'
 import { setAutoplayMode, setPersonalize, setAutoNotify } from '../../shared/settings.js'
-import { bumpPlanToken } from '../../playback/sessions.js'
+import { bumpGuildPlanTokens } from '../../playback/sessions.js'
 import { replyFlags } from '../permissions.js'
 
 const MODE_LABELS = { off: 'オフ', auto: '自動', recommend: 'おすすめ' }
@@ -51,7 +51,7 @@ export default {
       // Queue-exhaustion planning already in flight read the old mode before
       // its first await; invalidate it so it can't act on a setting the user
       // just changed (e.g. finishing an "auto" pick after switching to off).
-      bumpPlanToken(sessions, interaction.guildId)
+      bumpGuildPlanTokens(sessions, interaction.guildId)
       await interaction.reply({
         content: `✅ 自動再生モードを **${MODE_LABELS[mode]}** にしました`,
         ...replyFlags(interaction.guildId, 'autoplay'),
@@ -62,7 +62,7 @@ export default {
     if (subcommand === 'personalize') {
       const enabled = interaction.options.getBoolean('value', true)
       await setPersonalize(interaction.guildId, enabled)
-      bumpPlanToken(sessions, interaction.guildId)
+      bumpGuildPlanTokens(sessions, interaction.guildId)
       await interaction.reply({
         content: `✅ パーソナライズを **${enabled ? '有効' : '無効'}** にしました`,
         ...replyFlags(interaction.guildId, 'autoplay'),

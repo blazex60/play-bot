@@ -12,7 +12,7 @@ export default {
       skipVoiceCheck: true,
     })
     if (!session) return false
-    const state = playbackFor(sessions).getState(interaction.guildId)
+    const state = playbackFor(sessions).getState(session.key)
     const track = state.current
     if (!track) {
       await interaction.reply({ content: '📭 現在再生中の曲はありません', flags: MessageFlags.Ephemeral })

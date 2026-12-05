@@ -9,7 +9,7 @@
  * This is deliberately NOT a process/network boundary: it is a plain
  * JavaScript module wrapping the session's GuildPlayer + GuildQueue.
  *
- * Sessions are looked up through an injected `getSession(guildId)` thunk so
+ * Sessions are looked up through an injected `getSession(sessionKey)` thunk so
  * this module never imports sessions.js — sessions.js wires the shared
  * `playback` singleton and exports `playbackFor(map)` for callers handed a
  * sessions Map (tests inject their own).
@@ -25,9 +25,9 @@ export class PlaybackService {
   #onStopStart;
 
   /**
-   * @param {{ getSession: (guildId: string) => object|undefined,
-   *            onStopStart?: (guildId: string, session: object) => void,
-   *            onStop?: (guildId: string, session: object) => void }} deps
+   * @param {{ getSession: (sessionKey: string) => object|undefined,
+   *            onStopStart?: (sessionKey: string, session: object) => void,
+   *            onStop?: (sessionKey: string, session: object) => void }} deps
    *   onStopStart runs BEFORE the player's async teardown, against the
    *   session captured at entry: sessions.js wires it to plan-token
    *   invalidation + pending-recommendation cancellation, so an in-flight
@@ -47,8 +47,8 @@ export class PlaybackService {
     this.#onStopStart = onStopStart;
   }
 
-  hasSession(guildId) {
-    return Boolean(this.#getSession(guildId));
+  hasSession(sessionKey) {
+    return Boolean(this.#getSession(sessionKey));
   }
 
   /**
@@ -69,8 +69,8 @@ export class PlaybackService {
    *   to match — a token minted against a destroyed session's queue (or a
    *   previous process's queue) can never mutate its replacement.
    */
-  getState(guildId) {
-    const session = this.#getSession(guildId);
+  getState(sessionKey) {
+    const session = this.#getSession(sessionKey);
     if (!session) return { active: false, isEmpty: true };
     return {
       active: true,
@@ -87,8 +87,8 @@ export class PlaybackService {
     };
   }
 
-  queueIsEmpty(guildId) {
-    return this.getState(guildId).isEmpty;
+  queueIsEmpty(sessionKey) {
+    return this.getState(sessionKey).isEmpty;
   }
 
   /**
@@ -125,8 +125,8 @@ export class PlaybackService {
    *   were added to the (now-stale) session's queue but playback is not
    *   started and the live session is left alone.
    */
-  async enqueue(guildId, tracks, { onEnqueued = null, awaitStart = true, expectedSession = null } = {}) {
-    const session = this.#getSession(guildId);
+  async enqueue(sessionKey, tracks, { onEnqueued = null, awaitStart = true, expectedSession = null } = {}) {
+    const session = this.#getSession(sessionKey);
     if (!session || !Array.isArray(tracks)) return null;
     if (expectedSession && session !== expectedSession) {
       return { wasEmpty: false, started: false };
@@ -137,13 +137,13 @@ export class PlaybackService {
     const stopInFlightAtEntry = session.player.isStopping === true;
     const stopGeneration = session.player.stopGeneration ?? 0;
     for (const track of tracks) session.queue.add(track);
-    log.info({ event: 'queue.tracks_added', guildId, count: tracks.length, wasEmpty }, 'キューに曲を追加');
+    log.info({ event: 'queue.tracks_added', sessionKey, count: tracks.length, wasEmpty }, 'キューに曲を追加');
     if (onEnqueued) await onEnqueued({ wasEmpty });
     // The await above is an open async window: /leave may have destroyed or
     // replaced the session and /stop may have cleared the queue. Never touch
     // a session that is no longer the live one — a stale enqueue must not
     // revive playback post-leave or act on a replacement session.
-    if (this.#getSession(guildId) !== session) {
+    if (this.#getSession(sessionKey) !== session) {
       return { wasEmpty, started: false };
     }
     let started = false;
@@ -173,41 +173,41 @@ export class PlaybackService {
     return { wasEmpty, started };
   }
 
-  pause(guildId) {
-    const session = this.#getSession(guildId);
+  pause(sessionKey) {
+    const session = this.#getSession(sessionKey);
     return session ? session.player.pause() : null;
   }
 
-  resume(guildId) {
-    const session = this.#getSession(guildId);
+  resume(sessionKey) {
+    const session = this.#getSession(sessionKey);
     return session ? session.player.resume() : null;
   }
 
-  async skip(guildId) {
-    const session = this.#getSession(guildId);
+  async skip(sessionKey) {
+    const session = this.#getSession(sessionKey);
     if (!session) return false;
-    log.info({ event: 'queue.skip', guildId }, 'スキップ');
+    log.info({ event: 'queue.skip', sessionKey }, 'スキップ');
     await session.player.skip();
     return true;
   }
 
-  async stop(guildId) {
-    const session = this.#getSession(guildId);
+  async stop(sessionKey) {
+    const session = this.#getSession(sessionKey);
     if (!session) return false;
-    log.info({ event: 'playback.stop_requested', guildId }, '停止リクエスト');
+    log.info({ event: 'playback.stop_requested', sessionKey }, '停止リクエスト');
     // Stop-start invalidation fires BEFORE the async teardown: a
     // recommend plan or autoplay continuation resolving during stop()'s
     // cleanup window must already see a bumped planToken / cancelled
     // prompts, not only after teardown completes. It runs against the
     // session captured here, so a later session replacement can't
     // redirect it.
-    this.#onStopStart?.(guildId, session);
+    this.#onStopStart?.(sessionKey, session);
     await session.player.stop();
     // The session may have been destroyed and replaced (leave + rejoin)
     // while stop's async cleanup was in flight — the completion hook must
     // not bump the NEW session's planToken or cancel ITS recommendations.
-    if (this.#getSession(guildId) === session) {
-      this.#onStop?.(guildId, session);
+    if (this.#getSession(sessionKey) === session) {
+      this.#onStop?.(sessionKey, session);
     }
     return true;
   }
@@ -216,32 +216,32 @@ export class PlaybackService {
    * @returns {Promise<number|false|null>} the applied (clamped) position,
    *   false when the seek was rejected, null when there is no session.
    */
-  async seekTo(guildId, targetSec) {
-    const session = this.#getSession(guildId);
+  async seekTo(sessionKey, targetSec) {
+    const session = this.#getSession(sessionKey);
     if (!session) return null;
     return session.player.seekTo(targetSec);
   }
 
-  shuffle(guildId) {
-    const session = this.#getSession(guildId);
+  shuffle(sessionKey) {
+    const session = this.#getSession(sessionKey);
     if (!session) return false;
     session.queue.shuffle();
     return true;
   }
 
   /** @returns {string|null} the new LoopMode, or null when there is no session. */
-  cycleLoop(guildId) {
-    const session = this.#getSession(guildId);
+  cycleLoop(sessionKey) {
+    const session = this.#getSession(sessionKey);
     return session ? session.queue.cycleLoop() : null;
   }
 
-  removeUpcoming(guildId, upcomingIndex) {
-    const session = this.#getSession(guildId);
+  removeUpcoming(sessionKey, upcomingIndex) {
+    const session = this.#getSession(sessionKey);
     return session ? session.queue.removeUpcoming(upcomingIndex) : false;
   }
 
-  moveUpcoming(guildId, fromIndex, toIndex) {
-    const session = this.#getSession(guildId);
+  moveUpcoming(sessionKey, fromIndex, toIndex) {
+    const session = this.#getSession(sessionKey);
     return session ? session.queue.moveUpcoming(fromIndex, toIndex) : false;
   }
 
@@ -262,15 +262,15 @@ export class PlaybackService {
    *   (nothing changed), true/false the underlying op's result, false when
    *   there is no session.
    */
-  removeUpcomingIfRevision(guildId, upcomingIndex, expectedRevision, expectedQueueId) {
-    const session = this.#getSession(guildId);
+  removeUpcomingIfRevision(sessionKey, upcomingIndex, expectedRevision, expectedQueueId) {
+    const session = this.#getSession(sessionKey);
     if (!session) return false;
     if (session.queue.id !== expectedQueueId || session.queue.revision !== expectedRevision) return 'stale';
     return session.queue.removeUpcoming(upcomingIndex);
   }
 
-  moveUpcomingIfRevision(guildId, fromIndex, toIndex, expectedRevision, expectedQueueId) {
-    const session = this.#getSession(guildId);
+  moveUpcomingIfRevision(sessionKey, fromIndex, toIndex, expectedRevision, expectedQueueId) {
+    const session = this.#getSession(sessionKey);
     if (!session) return false;
     if (session.queue.id !== expectedQueueId || session.queue.revision !== expectedRevision) return 'stale';
     return session.queue.moveUpcoming(fromIndex, toIndex);

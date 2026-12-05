@@ -3,7 +3,7 @@ import { getLogger } from '../logging/appLogger.js';
 
 const log = getLogger('bot-api');
 
-import { getOrCreateSession, bumpPlanToken, playbackFor } from '../playback/sessions.js';
+import { getOrCreateSession, bumpGuildPlanTokens, playbackFor, resolveGuildSessionEntry } from '../playback/sessions.js';
 import { recommendHooks } from './recommendHooks.js';
 import { resolveWebPermission } from './webPermission.js';
 import {
@@ -61,12 +61,14 @@ function getBearerToken(request) {
   return token;
 }
 
-function serializeSession(playback, guildId) {
+// sessionKey names the bot session (bot + guild) whose playback is shown;
+// guild-level settings are reported from guildId either way.
+function serializeSession(playback, guildId, sessionKey) {
   // autoplayMode/personalize are guild-level settings, not session state, so
   // they're reported even when the bot isn't currently in a VC for the guild.
   const settings = guildId ? getGuildSettings(guildId) : {};
   const autoplaySettings = { autoplayMode: settings.autoplayMode ?? 'off', personalize: settings.personalize ?? false };
-  const state = playback.getState(guildId);
+  const state = sessionKey ? playback.getState(sessionKey) : { active: false };
   if (!state.active) return { active: false, ...autoplaySettings };
   return {
     active: true,
@@ -84,12 +86,21 @@ async function fetchMember(client, guildId, userId) {
   return { guild, member };
 }
 
-async function resolvePermission({ client, sessions, guildId, userId, adminRoleId }) {
+// The session a Web caller addresses: the bot in their VC, else the guild's
+// first session (which the VC check then rejects unless they're an admin).
+function resolveMemberSessionEntry(sessions, guildId, member) {
+  return resolveGuildSessionEntry(sessions, guildId, member?.voice?.channelId ?? null);
+}
+
+// target (optional) pins the permission check to the session the caller is
+// about to mutate, so authorization and mutation always see the same bot.
+async function resolvePermission({ client, sessions, guildId, userId, adminRoleId, member = null, target }) {
   const effectiveAdminRoleId = resolveAdminRoleId(guildId, adminRoleId);
-  const { member } = await fetchMember(client, guildId, userId);
+  if (!member) ({ member } = await fetchMember(client, guildId, userId));
+  const session = target !== undefined ? target?.session : resolveMemberSessionEntry(sessions, guildId, member)?.session;
   return resolveWebPermission({
     member,
-    session: sessions.get(guildId),
+    session,
     adminRoleId: effectiveAdminRoleId,
   });
 }
@@ -120,25 +131,32 @@ function requireBodyUserId(request, reply) {
   return userId;
 }
 
-function requireSession(sessions, guildId, reply) {
-  const session = sessions.get(guildId);
-  if (!session) {
+// Returns { target: { key, session }, member } for the session the caller
+// addresses (the bot in their VC, else the guild's first), or replies 404.
+async function requireSession({ client, sessions, guildId, userId, reply }) {
+  if (!resolveGuildSessionEntry(sessions, guildId, null)) {
     reply.code(404).send({ error: 'session_not_found' });
     return null;
   }
-  return session;
+  const { member } = await fetchMember(client, guildId, userId);
+  const target = resolveMemberSessionEntry(sessions, guildId, member);
+  if (!target) {
+    reply.code(404).send({ error: 'session_not_found' });
+    return null;
+  }
+  return { target, member };
 }
 
 // command is optional: when given, this also enforces the per-command
 // allow/deny matrix (same one Discord slash commands go through), so a
 // denied command can't be reached via any HTTP action that maps to it.
-async function requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command }) {
-  const permission = await resolvePermission({ client, sessions, guildId, userId, adminRoleId });
+async function requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command, member = null, target }) {
+  const permission = await resolvePermission({ client, sessions, guildId, userId, adminRoleId, member, target });
   if (!permission.allowed) {
     reply.code(403).send({ error: 'forbidden', permission });
     return null;
   }
-  if (command && !(await resolveCommandAllowed({ client, guildId, userId, command, adminRoleId }))) {
+  if (command && !(await resolveCommandAllowed({ client, guildId, userId, command, adminRoleId, member }))) {
     reply.code(403).send({ error: 'forbidden', reason: 'command_denied' });
     return null;
   }
@@ -166,13 +184,13 @@ function requireAdminUserId(request, reply) {
   return adminUserId;
 }
 
-async function enqueueTracks(playback, guildId, tracks) {
-  await playback.enqueue(guildId, tracks);
+async function enqueueTracks(playback, guildId, sessionKey, tracks) {
+  await playback.enqueue(sessionKey, tracks);
   return {
     enqueuedCount: tracks.length,
     matchedCount: tracks.length,
     failedCount: 0,
-    state: serializeSession(playback, guildId),
+    state: serializeSession(playback, guildId, sessionKey),
   };
 }
 
@@ -194,6 +212,7 @@ export function buildBotApi({
   // All live player/queue operations go through the in-process playback
   // facade — routes never touch session.player / session.queue directly.
   const playback = playbackFor(sessions);
+  const guildSessionKey = (guildId) => resolveGuildSessionEntry(sessions, guildId, null)?.key ?? null;
 
   const app = Fastify({ logger: false });
 
@@ -222,7 +241,14 @@ export function buildBotApi({
   app.get('/healthz', async () => ({ ok: true }));
 
   app.get('/state/:guildId', async (request) => {
-    return serializeSession(playback, request.params.guildId);
+    const { guildId } = request.params;
+    const userId = typeof request.query?.userId === 'string' && request.query.userId ? request.query.userId : null;
+    if (!userId) return serializeSession(playback, guildId, guildSessionKey(guildId));
+    // Same target as /control and /queue resolve for this user, so the
+    // dashboard shows (and indexes into) the queue its edits will change.
+    const member = await fetchMember(client, guildId, userId).then((r) => r.member).catch(() => null);
+    const key = member ? resolveMemberSessionEntry(sessions, guildId, member)?.key ?? null : guildSessionKey(guildId);
+    return serializeSession(playback, guildId, key);
   });
 
   app.get('/permission', async (request, reply) => {
@@ -271,29 +297,30 @@ export function buildBotApi({
       // Queue-exhaustion planning already in flight read the old settings
       // before its first await; invalidate it so it can't act on values the
       // user just changed from the dashboard.
-      bumpPlanToken(sessions, guildId);
-      return { ok: true, state: serializeSession(playback, guildId) };
+      bumpGuildPlanTokens(sessions, guildId);
+      return { ok: true, state: serializeSession(playback, guildId, guildSessionKey(guildId)) };
     }
 
-    const session = requireSession(sessions, guildId, reply);
-    if (!session) return;
-    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: action });
+    const resolved = await requireSession({ client, sessions, guildId, userId, reply });
+    if (!resolved) return;
+    const { target, member } = resolved;
+    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: action, member, target });
     if (!permission) return;
 
     switch (action) {
       case 'pause':
-        return { ok: playback.pause(guildId), state: serializeSession(playback, guildId) };
+        return { ok: playback.pause(target.key), state: serializeSession(playback, guildId, target.key) };
       case 'resume':
-        return { ok: playback.resume(guildId), state: serializeSession(playback, guildId) };
+        return { ok: playback.resume(target.key), state: serializeSession(playback, guildId, target.key) };
       case 'skip':
-        await playback.skip(guildId);
-        return { ok: true, state: serializeSession(playback, guildId) };
+        await playback.skip(target.key);
+        return { ok: true, state: serializeSession(playback, guildId, target.key) };
       case 'stop':
         // playback.stop's onStop hook mirrors commands/stop.js: it
         // invalidates in-flight autoplay planning and drops pending
         // recommendation prompts, so a stale continuation can't undo it.
-        await playback.stop(guildId);
-        return { ok: true, state: serializeSession(playback, guildId) };
+        await playback.stop(target.key);
+        return { ok: true, state: serializeSession(playback, guildId, target.key) };
       default:
         reply.code(404).send({ error: 'unknown_action' });
     }
@@ -303,22 +330,23 @@ export function buildBotApi({
     const userId = requireBodyUserId(request, reply);
     if (!userId) return;
     const guildId = request.params.guildId;
-    const session = requireSession(sessions, guildId, reply);
-    if (!session) return;
+    const resolved = await requireSession({ client, sessions, guildId, userId, reply });
+    if (!resolved) return;
+    const { target, member } = resolved;
     const action = request.params.action;
-    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'queue' });
+    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'queue', member, target });
     if (!permission) return;
 
     if (action === 'remove') {
       const index = Number.parseInt(String(request.body?.index), 10);
-      const ok = playback.removeUpcoming(guildId, index);
-      return { ok, state: serializeSession(playback, guildId) };
+      const ok = playback.removeUpcoming(target.key, index);
+      return { ok, state: serializeSession(playback, guildId, target.key) };
     }
     if (action === 'move') {
       const fromIndex = Number.parseInt(String(request.body?.fromIndex), 10);
       const toIndex = Number.parseInt(String(request.body?.toIndex), 10);
-      const ok = playback.moveUpcoming(guildId, fromIndex, toIndex);
-      return { ok, state: serializeSession(playback, guildId) };
+      const ok = playback.moveUpcoming(target.key, fromIndex, toIndex);
+      return { ok, state: serializeSession(playback, guildId, target.key) };
     }
     reply.code(404).send({ error: 'unknown_action' });
   });
@@ -333,14 +361,14 @@ export function buildBotApi({
       return;
     }
 
-    let session = sessions.get(guildId);
-    if (session) {
-      const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play' });
+    const { guild, member } = await fetchMember(client, guildId, userId);
+    const existing = resolveMemberSessionEntry(sessions, guildId, member);
+    if (existing) {
+      const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play', member, target: existing });
       if (!permission) return;
-      return enqueueTracks(playback, guildId, tracks);
+      return enqueueTracks(playback, guildId, existing.key, tracks);
     }
 
-    const { guild, member } = await fetchMember(client, guildId, userId);
     // No live session yet means requireAllowed's VC/admin check above never
     // ran for this branch either — but 'play' being denied must still block
     // starting a brand new session the same way it blocks adding to an
@@ -357,8 +385,8 @@ export function buildBotApi({
       return;
     }
 
-    await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
-    return enqueueTracks(playback, guildId, tracks);
+    const session = await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
+    return enqueueTracks(playback, guildId, session.key, tracks);
   });
 
   function requireKnownCommand(command, reply) {

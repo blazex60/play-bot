@@ -40,6 +40,7 @@ test('botClient.request is a generic passthrough used by route-utils#callBot', a
 test('botClient named methods hit the expected bot API paths', async () => {
   const fetchImpl = fakeFetch([
     { body: { current: null } },
+    { body: { current: null } },
     { body: { basic: true } },
     { body: { ok: true } },
     { body: { ok: true } },
@@ -48,6 +49,7 @@ test('botClient named methods hit the expected bot API paths', async () => {
   const client = createBotClient({ baseUrl: 'http://127.0.0.1:9', token: 'tok', fetchImpl })
 
   await client.state('g1')
+  await client.state('g1', 'u1')
   await client.permission({ guildId: 'g1', userId: 'u1' })
   await client.control('g1', 'pause', {})
   await client.queue('g1', 'remove', { index: 0 })
@@ -57,6 +59,7 @@ test('botClient named methods hit the expected bot API paths', async () => {
     fetchImpl.calls.map((call) => new URL(call.url).pathname + new URL(call.url).search),
     [
       '/state/g1',
+      '/state/g1?userId=u1',
       '/permission?guildId=g1&userId=u1',
       '/control/g1/pause',
       '/queue/g1/remove',

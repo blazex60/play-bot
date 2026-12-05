@@ -10,9 +10,12 @@ import {
   cancelRecommendations,
   handleRecommendChoice,
   handleShowRecommendations,
-  hasPendingForGuild,
+  hasPendingForSession,
   postRecommendationPrompt,
   RECOMMEND_TIMEOUT_MS,
+  RECOMMEND_SHOW_CUSTOM_ID,
+  isRecommendShowCustomId,
+  parseRecommendShowSessionKey,
 } from './recommendFlow.js'
 import { configureSettingsPathForTest, setDefaultCommandPermission } from '../shared/settings.js'
 
@@ -136,7 +139,7 @@ test('postRecommendationPrompt: posts a single shared prompt and returns 1', asy
     { userId: 'u1', candidates: [makeCandidate('v1')] },
     { userId: 'u2', candidates: [makeCandidate('v2')] },
   ]
-  const count = await postRecommendationPrompt({ channel, guildId: 'g1', guildName: 'Guild', plans, recommendRounds, pendingStore })
+  const count = await postRecommendationPrompt({ channel, sessionKey: 'g1', guildName: 'Guild', plans, recommendRounds, pendingStore })
   t.after(() => clearTimeout(recommendRounds.get('g1')?.timeoutHandle))
 
   assert.equal(count, 1)
@@ -151,7 +154,7 @@ test('postRecommendationPrompt: returns 0 when every plan has no candidates', as
   const recommendRounds = new Map()
   const pendingStore = new PendingChoiceStore()
   const plans = [{ userId: 'u1', candidates: [] }]
-  const count = await postRecommendationPrompt({ channel, guildId: 'g1', plans, recommendRounds, pendingStore })
+  const count = await postRecommendationPrompt({ channel, sessionKey: 'g1', plans, recommendRounds, pendingStore })
   assert.equal(count, 0)
   assert.equal(channel.sent.length, 0)
   assert.equal(recommendRounds.has('g1'), false)
@@ -162,7 +165,7 @@ test('postRecommendationPrompt: returns 0 without throwing when the send fails',
   const recommendRounds = new Map()
   const pendingStore = new PendingChoiceStore()
   const plans = [{ userId: 'u1', candidates: [makeCandidate('v1')] }]
-  const count = await postRecommendationPrompt({ channel, guildId: 'g1', plans, recommendRounds, pendingStore })
+  const count = await postRecommendationPrompt({ channel, sessionKey: 'g1', plans, recommendRounds, pendingStore })
   assert.equal(count, 0)
   assert.equal(recommendRounds.has('g1'), false)
 })
@@ -183,7 +186,7 @@ test('postRecommendationPrompt: disables and drops a message posted after the gu
   }
   const plans = [{ userId: 'u1', candidates: [makeCandidate('v1')] }]
 
-  const postPromise = postRecommendationPrompt({ channel, guildId: 'g1', plans, recommendRounds, pendingStore })
+  const postPromise = postRecommendationPrompt({ channel, sessionKey: 'g1', plans, recommendRounds, pendingStore })
   // Simulate /stop landing (e.g. via cancelPendingRecommendations) while the
   // send is still in flight.
   cancelRecommendations('g1', pendingStore, recommendRounds)
@@ -208,7 +211,7 @@ test('handleShowRecommendations: rejects a click once the round has expired', as
 })
 
 test('handleShowRecommendations: rejects a click if the session no longer exists', async () => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map()
   const interaction = makeShowInteraction({ guildId: 'g1', userId: 'u1' })
@@ -221,7 +224,7 @@ test('handleShowRecommendations: rejects a click if the session no longer exists
 test('handleShowRecommendations: a user denied the play command cannot see their recommendations', async () => {
   await withTempSettings(async () => {
     await setDefaultCommandPermission('g1', 'play', 'deny')
-    const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+    const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
     const pendingStore = new PendingChoiceStore()
     const sessions = new Map([['g1', makeSession()]])
     const interaction = makeShowInteraction({ guildId: 'g1', userId: 'u1' })
@@ -237,7 +240,7 @@ test('handleShowRecommendations: an admin who denied themselves play can still s
     process.env.ADMIN_ROLE_ID = 'admin-role'
     try {
       await setDefaultCommandPermission('g1', 'play', 'deny')
-      const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+      const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
       const pendingStore = new PendingChoiceStore()
       const sessions = new Map([['g1', makeSession()]])
       const interaction = makeShowInteraction({ guildId: 'g1', userId: 'u1', member: { roles: { cache: { has: (id) => id === 'admin-role' } } } })
@@ -253,7 +256,7 @@ test('handleShowRecommendations: an admin who denied themselves play can still s
 })
 
 test('handleShowRecommendations: a user not present in the round snapshot gets no recommendations', async () => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map([['g1', makeSession()]])
   const interaction = makeShowInteraction({ guildId: 'g1', userId: 'someone-who-joined-late' })
@@ -264,7 +267,7 @@ test('handleShowRecommendations: a user not present in the round snapshot gets n
 })
 
 test('handleShowRecommendations: a second click while the first ephemeral prompt is still unanswered is rejected', async (t) => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map([['g1', makeSession()]])
 
@@ -281,7 +284,7 @@ test('handleShowRecommendations: a second click while the first ephemeral prompt
 })
 
 test('handleShowRecommendations: two rapid clicks by the same user must not both create a pick (regression: hasPendingForUser raced the reply/fetchReply awaits)', async () => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map([['g1', makeSession()]])
 
@@ -306,7 +309,7 @@ test('handleShowRecommendations: two rapid clicks by the same user must not both
 })
 
 test('handleShowRecommendations: does not register a pick if the round is cancelled (e.g. /stop) while reply/fetchReply are in flight', async () => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map([['g1', makeSession()]])
 
@@ -335,7 +338,7 @@ test('handleShowRecommendations: does not register a pick if a newer round super
   const sessions = new Map([['g1', makeSession()]])
   const channel = makeChannel()
 
-  await postRecommendationPrompt({ channel, guildId: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore })
+  await postRecommendationPrompt({ channel, sessionKey: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore })
   const roundA = recommendRounds.get('g1')
 
   let releaseReply
@@ -350,7 +353,7 @@ test('handleShowRecommendations: does not register a pick if a newer round super
   // A and playback exhausted again. This goes through postRecommendationPrompt
   // (retireRound), not cancelRecommendations, so it never bumps the cancel
   // generation.
-  await postRecommendationPrompt({ channel, guildId: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore })
+  await postRecommendationPrompt({ channel, sessionKey: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore })
   const roundB = recommendRounds.get('g1')
   assert.notEqual(roundB, roundA, 'round B should now be the live round')
 
@@ -364,7 +367,7 @@ test('handleShowRecommendations: does not register a pick if a newer round super
 })
 
 test('handleShowRecommendations: shows an ephemeral, personal choice prompt and registers it in pendingStore', async (t) => {
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map([['u1', [makeCandidate('v1')]]]), message: makeSentMessage(), timeoutHandle: null, expired: false, consumedUserIds: new Set() }]])
   const pendingStore = new PendingChoiceStore()
   const sessions = new Map([['g1', makeSession()]])
   const interaction = makeShowInteraction({ guildId: 'g1', userId: 'u1' })
@@ -384,7 +387,7 @@ test('handleShowRecommendations: shows an ephemeral, personal choice prompt and 
 
 test('handleRecommendChoice: rejects a click from someone other than the target user', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: { id: 'msg-1' }, timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: { id: 'msg-1' }, timeoutHandle: null })
   const sessions = new Map([['g1', makeSession()]])
   const interaction = makePickInteraction({ customId: 'autoplay_0', messageId: 'msg-1', guildId: 'g1', userId: 'someone-else' })
 
@@ -398,7 +401,7 @@ test('handleRecommendChoice: a user denied the play command cannot enqueue a rec
   await withTempSettings(async () => {
     await setDefaultCommandPermission('g1', 'play', 'deny')
     const pendingStore = new PendingChoiceStore()
-    pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
+    pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
     const session = makeSession({ voiceChannelId: 'vc-1' })
     const sessions = new Map([['g1', session]])
     const interaction = makePickInteraction({ customId: 'autoplay_0', messageId: 'msg-1', guildId: 'g1', userId: 'u1' })
@@ -417,7 +420,7 @@ test('handleRecommendChoice: an admin who denied themselves play can still pick 
     try {
       await setDefaultCommandPermission('g1', 'play', 'deny')
       const pendingStore = new PendingChoiceStore()
-      pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
+      pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
       const session = makeSession({ voiceChannelId: 'vc-1' })
       const sessions = new Map([['g1', session]])
       const interaction = makePickInteraction({
@@ -437,7 +440,7 @@ test('handleRecommendChoice: an admin who denied themselves play can still pick 
 
 test('handleRecommendChoice: rejects a pick from a user who left the VC after their ephemeral prompt was shown (regression: the "show" snapshot alone let departed users still enqueue/start playback)', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null, expired: false })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
   const interaction = makePickInteraction({ customId: 'autoplay_0', messageId: 'msg-1', guildId: 'g1', userId: 'u1', voiceChannelId: 'vc-2' })
@@ -452,7 +455,7 @@ test('handleRecommendChoice: rejects a pick from a user who left the VC after th
 
 test('handleRecommendChoice: valid pick deletes the ephemeral prompt, posts a public confirmation, and starts playback', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
   const interaction = makePickInteraction({ customId: 'autoplay_0', messageId: 'msg-1', guildId: 'g1', userId: 'u1' })
@@ -468,7 +471,7 @@ test('handleRecommendChoice: valid pick deletes the ephemeral prompt, posts a pu
 
 test('handleRecommendChoice: does not restart playback if the queue was already non-empty', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   session.queue.add(makeCandidate('already-playing')) // a manual /play landed while the pick was pending
   const sessions = new Map([['g1', session]])
@@ -482,8 +485,8 @@ test('handleRecommendChoice: does not restart playback if the queue was already 
 
 test('handleRecommendChoice: two users clicking their own prompts at once, both succeed independently', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
-  pendingStore.set('msg-2', { guildId: 'g1', targetUserId: 'u2', candidates: [makeCandidate('v2')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-2', { sessionKey: 'g1', targetUserId: 'u2', candidates: [makeCandidate('v2')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
 
@@ -504,7 +507,7 @@ test('handleRecommendChoice: two users clicking their own prompts at once, both 
 
 test('handleRecommendChoice: two rapid clicks on the same prompt must not double-enqueue', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
 
@@ -520,7 +523,7 @@ test('handleRecommendChoice: two rapid clicks on the same prompt must not double
 
 test('handleRecommendChoice: rejects if the session no longer exists', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const sessions = new Map()
   const interaction = makePickInteraction({ customId: 'autoplay_0', messageId: 'msg-1', guildId: 'g1', userId: 'u1' })
 
@@ -531,7 +534,7 @@ test('handleRecommendChoice: rejects if the session no longer exists', async () 
 
 test('handleRecommendChoice: does not enqueue or start playback if /leave removes the session while the pick is in flight', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
 
@@ -556,7 +559,7 @@ test('handleRecommendChoice: does not enqueue or start playback if /leave remove
 
 test('handleRecommendChoice: does not enqueue or start playback if /stop bumps planToken while the pick is in flight', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: null })
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
 
@@ -590,7 +593,7 @@ test('handleRecommendChoice: retriggers the teardown check if an in-flight pick 
   ]
   let onTimeoutCalls = 0
   await postRecommendationPrompt({
-    channel, guildId: 'g1', plans, recommendRounds, pendingStore,
+    channel, sessionKey: 'g1', plans, recommendRounds, pendingStore,
     onTimeout: async () => { onTimeoutCalls += 1 },
   })
   t.after(() => clearTimeout(recommendRounds.get('g1')?.timeoutHandle))
@@ -614,7 +617,7 @@ test('handleRecommendChoice: retriggers the teardown check if an in-flight pick 
 
   // Nothing else is pending for g1 at this point (u2 never showed theirs),
   // but u1's pick is in flight, so a hypothetical timeout must not tear down yet.
-  assert.equal(hasPendingForGuild(pendingStore, 'g1'), false, "u1's entry was already claimed out of pendingStore")
+  assert.equal(hasPendingForSession(pendingStore, 'g1'), false, "u1's entry was already claimed out of pendingStore")
 
   rejectDeferUpdate(deferError)
   await assert.rejects(pickPromise, deferError)
@@ -636,7 +639,7 @@ test("handleShowRecommendations: a stale per-user pick from an old, superseded r
 
   let onTimeoutACalls = 0
   await postRecommendationPrompt({
-    channel, guildId: 'g1', plans: [{ userId: 'u2', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore,
+    channel, sessionKey: 'g1', plans: [{ userId: 'u2', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore,
     onTimeout: async () => { onTimeoutACalls += 1 },
   })
 
@@ -654,7 +657,7 @@ test("handleShowRecommendations: a stale per-user pick from an old, superseded r
   t.mock.timers.tick(2 * 60 * 1000)
   let onTimeoutBCalls = 0
   await postRecommendationPrompt({
-    channel, guildId: 'g1', plans: [{ userId: 'u2', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore,
+    channel, sessionKey: 'g1', plans: [{ userId: 'u2', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore,
     onTimeout: async () => { onTimeoutBCalls += 1 },
   })
   const roundB = recommendRounds.get('g1')
@@ -693,7 +696,7 @@ test("scheduleRoundExpiry: a round's own timeout must not fire onTimeout or reti
 
   let onTimeoutACalls = 0
   await postRecommendationPrompt({
-    channel, guildId: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore,
+    channel, sessionKey: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore,
     onTimeout: async () => { onTimeoutACalls += 1 },
   })
 
@@ -709,7 +712,7 @@ test("scheduleRoundExpiry: a round's own timeout must not fire onTimeout or reti
   // exhausted again.
   let onTimeoutBCalls = 0
   await postRecommendationPrompt({
-    channel, guildId: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore,
+    channel, sessionKey: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v2')] }], recommendRounds, pendingStore,
     onTimeout: async () => { onTimeoutBCalls += 1 },
   })
   const roundB = recommendRounds.get('g1')
@@ -735,7 +738,7 @@ test('handleShowRecommendations: rejects a re-show after the user already picked
   const session = makeSession({ voiceChannelId: 'vc-1' })
   const sessions = new Map([['g1', session]])
 
-  await postRecommendationPrompt({ channel, guildId: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore })
+  await postRecommendationPrompt({ channel, sessionKey: 'g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore })
   t.after(() => clearTimeout(recommendRounds.get('g1')?.timeoutHandle))
 
   const firstShow = makeShowInteraction({ guildId: 'g1', userId: 'u1' })
@@ -755,9 +758,9 @@ test('handleShowRecommendations: rejects a re-show after the user already picked
 
 test('cancelRecommendations: clears per-user pending prompts and disables the shared round message', async () => {
   const pendingStore = new PendingChoiceStore()
-  pendingStore.set('msg-1', { guildId: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: setTimeout(() => {}, RECOMMEND_TIMEOUT_MS) })
+  pendingStore.set('msg-1', { sessionKey: 'g1', targetUserId: 'u1', candidates: [makeCandidate('v1')], message: makeSentMessage(), timeoutHandle: setTimeout(() => {}, RECOMMEND_TIMEOUT_MS) })
   const roundMessage = makeSentMessage()
-  const recommendRounds = new Map([['g1', { guildId: 'g1', candidatesByUserId: new Map(), message: roundMessage, timeoutHandle: setTimeout(() => {}, RECOMMEND_TIMEOUT_MS), expired: false, consumedUserIds: new Set() }]])
+  const recommendRounds = new Map([['g1', { sessionKey: 'g1', candidatesByUserId: new Map(), message: roundMessage, timeoutHandle: setTimeout(() => {}, RECOMMEND_TIMEOUT_MS), expired: false, consumedUserIds: new Set() }]])
 
   cancelRecommendations('g1', pendingStore, recommendRounds)
 
@@ -765,4 +768,33 @@ test('cancelRecommendations: clears per-user pending prompts and disables the sh
   assert.equal(recommendRounds.has('g1'), false)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(roundMessage.editCalls.length, 1, 'the shared button should be disabled')
+})
+
+test('recommend show custom id carries the session key and still accepts the bare legacy id', () => {
+  assert.equal(isRecommendShowCustomId(RECOMMEND_SHOW_CUSTOM_ID), true)
+  assert.equal(isRecommendShowCustomId(`${RECOMMEND_SHOW_CUSTOM_ID}:sub1:g1`), true)
+  assert.equal(isRecommendShowCustomId('recommend-shower'), false)
+  assert.equal(parseRecommendShowSessionKey(`${RECOMMEND_SHOW_CUSTOM_ID}:sub1:g1`), 'sub1:g1')
+  assert.equal(parseRecommendShowSessionKey(RECOMMEND_SHOW_CUSTOM_ID), null)
+})
+
+test('postRecommendationPrompt: the shared button names its session, and a click on it opens that session round', async (t) => {
+  const channel = makeChannel()
+  const recommendRounds = new Map()
+  const pendingStore = new PendingChoiceStore()
+  await postRecommendationPrompt({ channel, sessionKey: 'sub1:g1', plans: [{ userId: 'u1', candidates: [makeCandidate('v1')] }], recommendRounds, pendingStore })
+  t.after(() => {
+    clearTimeout(recommendRounds.get('sub1:g1')?.timeoutHandle)
+    for (const [, entry] of pendingStore.entries()) clearTimeout(entry.timeoutHandle)
+  })
+  const customId = channel.sent[0].payload.components[0].components[0].data.custom_id
+  assert.equal(customId, `${RECOMMEND_SHOW_CUSTOM_ID}:sub1:g1`)
+
+  // Another bot's session in the same guild must not capture the click.
+  const sessions = new Map([['main:g1', { guildId: 'g1' }], ['sub1:g1', { guildId: 'g1' }]])
+  const interaction = { ...makeShowInteraction({ guildId: 'g1', userId: 'u1' }), customId }
+  await handleShowRecommendations(interaction, sessions, recommendRounds, pendingStore)
+  const entries = [...pendingStore.entries()].map(([, entry]) => entry)
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].sessionKey, 'sub1:g1')
 })

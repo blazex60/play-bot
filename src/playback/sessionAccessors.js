@@ -30,6 +30,46 @@ export function sessionPlanToken(session) {
 // plan generation was bumped (/stop, autoplayMode flip — see
 // bumpPlanToken in sessions.js). Async adapter flows re-check this after
 // each await so a stale pick can't act on top of a newer session state.
-export function isSessionStale(sessionsMap, guildId, session, planToken) {
-  return sessionsMap.get(guildId) !== session || sessionPlanToken(session) !== planToken
+export function isSessionStale(sessionsMap, sessionKey, session, planToken) {
+  return sessionsMap.get(sessionKey) !== session || sessionPlanToken(session) !== planToken
+}
+
+// --- Multi-bot session keys ---------------------------------------------
+// One process can log in as several bot accounts, and each account can hold
+// its own VC session in the same guild, so the sessions Map is keyed by
+// `${botId}:${guildId}` rather than by guildId alone. Guild-level state
+// (settings, permissions, play history) stays keyed by guildId.
+
+export const MAIN_BOT_ID = 'main'
+
+export function makeSessionKey(botId, guildId) {
+  return `${botId}:${guildId}`
+}
+
+function sessionGuildId(key, session) {
+  // Real sessions carry guildId; the joinConfig and the legacy guildId-only
+  // map key are fallbacks for lightweight test doubles.
+  return session?.guildId ?? sessionVoiceGuildId(session) ?? (String(key).includes(':') ? String(key).split(':').pop() : key)
+}
+
+// Every live session in the guild, as { key, session } pairs in insertion
+// order (the order the bots joined).
+export function guildSessionEntries(sessionsMap, guildId) {
+  const out = []
+  for (const [key, session] of sessionsMap) {
+    if (session && sessionGuildId(key, session) === guildId) out.push({ key, session })
+  }
+  return out
+}
+
+// The session a member of `guildId` is talking to: the one whose bot sits in
+// `voiceChannelId`, else the guild's first session (so the caller's usual
+// same-VC check can still reject with its own message), else null.
+export function resolveGuildSessionEntry(sessionsMap, guildId, voiceChannelId) {
+  const entries = guildSessionEntries(sessionsMap, guildId)
+  if (voiceChannelId) {
+    const match = entries.find(({ session }) => sessionVoiceChannelId(session) === voiceChannelId)
+    if (match) return match
+  }
+  return entries[0] ?? null
 }
