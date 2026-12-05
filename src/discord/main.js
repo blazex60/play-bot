@@ -16,6 +16,8 @@ import { checkCommandAllowed } from './permissions.js'
 import { getAppLogger, getLogger, installProcessHandlers } from '../logging/appLogger.js'
 import { randomUUID } from 'node:crypto'
 import { resolveDemucsDevice } from '../audio/demucsDevice.js'
+import { loadBotConfig } from './botConfig.js'
+import { createBotPool, setBotPool } from './botPool.js'
 
 const log = getLogger('main')
 installProcessHandlers()
@@ -35,9 +37,46 @@ await cleanupStaleTempDir()
 await cleanupStaleStemStaging()
 await pruneStemCache()
 
+// Bot accounts to log in as (data/bots.json, or DISCORD_TOKEN alone).
+let botConfig
+try {
+  botConfig = loadBotConfig()
+} catch (err) {
+  log.fatal({ event: 'bot.config_invalid', err }, 'Bot 設定の読み込みに失敗')
+  getAppLogger().flushLogs?.()
+  process.exit(1)
+}
+for (const { id, reason } of botConfig.skipped) {
+  log.warn({ event: 'bot.sub_skipped', botId: id, reason }, 'サブ Bot を起動しません')
+}
+const mainBotConfig = botConfig.bots.find(bot => bot.role === 'main')
+
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates, GatewayIntentBits.GuildMembers],
 })
+
+// Sub bots only join VCs and play: no commands, no text posts, so they need
+// just the guild and voice-state caches (the voice adapter and the
+// permission check on the target channel).
+function createSubClient(bot) {
+  const sub = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] })
+  const subLog = log.child({ botId: bot.id })
+  sub.once(Events.ClientReady, c => subLog.info({ event: 'bot.sub_ready', clientId: c.user.id, guildCount: c.guilds.cache.size }, 'サブ Bot 起動'))
+  sub.on(Events.Error, err => subLog.error({ event: 'discord.client_error', err }, 'Discord クライアントエラー'))
+  sub.on(Events.Warn, message => subLog.warn({ event: 'discord.client_warn' }, message))
+  sub.on(Events.ShardDisconnect, (event, shardId) => subLog.warn({ event: 'discord.shard_disconnect', shardId, code: event?.code }, 'シャード切断'))
+  sub.on(Events.ShardError, (err, shardId) => subLog.error({ event: 'discord.shard_error', shardId, err }, 'シャードエラー'))
+  return sub
+}
+
+const poolBots = botConfig.bots.map(bot => ({
+  id: bot.id,
+  role: bot.role,
+  label: bot.label,
+  client: bot.role === 'main' ? client : createSubClient(bot),
+}))
+setBotPool(createBotPool(poolBots))
+log.info({ event: 'bot.pool_configured', source: botConfig.source, bots: poolBots.map(b => ({ id: b.id, role: b.role })) }, 'Bot 構成')
 
 // Load commands
 const commands = new Collection()
@@ -146,7 +185,9 @@ client.on(Events.InteractionCreate, async interaction => {
 })
 
 client.on(Events.VoiceStateUpdate, async (oldState) => {
-  if (oldState.member?.id === client.user.id) return
+  // Bots (ours included) never count as listeners; only a human leaving
+  // can empty a VC.
+  if (oldState.member?.user?.bot) return
 
   // Several bots can sit in different VCs of the same guild; only the one in
   // the channel the user just left can have been emptied by this update.
@@ -164,8 +205,18 @@ client.on(Events.VoiceStateUpdate, async (oldState) => {
   }
 })
 
-client.login(process.env.DISCORD_TOKEN).catch(err => {
+client.login(mainBotConfig.token).catch(err => {
   log.fatal({ event: 'bot.login_failed', err }, 'Discord ログイン失敗')
   getAppLogger().flushLogs?.()
   process.exit(1)
 })
+
+// A sub bot that fails to log in is left out of allocation (pickFreeBot
+// skips clients that are not ready); the main bot keeps working.
+for (const bot of poolBots) {
+  if (bot.role === 'main') continue
+  const token = botConfig.bots.find(b => b.id === bot.id).token
+  bot.client.login(token).catch(err => {
+    log.error({ event: 'bot.sub_login_failed', botId: bot.id, err }, 'サブ Bot のログインに失敗')
+  })
+}

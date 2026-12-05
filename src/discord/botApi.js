@@ -5,6 +5,7 @@ const log = getLogger('bot-api');
 
 import { getOrCreateSession, bumpGuildPlanTokens, playbackFor, resolveGuildSessionEntry } from '../playback/sessions.js';
 import { recommendHooks } from './recommendHooks.js';
+import { findSessionInChannel, joinFreeBot } from './botPool.js';
 import { resolveWebPermission } from './webPermission.js';
 import {
   getGuildSettings,
@@ -103,6 +104,26 @@ async function resolvePermission({ client, sessions, guildId, userId, adminRoleI
     session,
     adminRoleId: effectiveAdminRoleId,
   });
+}
+
+// The session a Web enqueue (import / saved playlist) lands on, matching
+// POST /import/:guildId/enqueue: in a VC, only the bot already in that VC;
+// otherwise the guild's session the caller addresses. A caller in a VC with
+// no bot yet is allowed, since the enqueue starts a new session there with a
+// free bot (or answers no_free_bot) instead of touching another VC's bot.
+function resolveEnqueueTarget(sessions, guildId, member) {
+  const channelId = member?.voice?.channelId ?? null;
+  return channelId ? findSessionInChannel(sessions, guildId, channelId) : resolveMemberSessionEntry(sessions, guildId, member);
+}
+
+async function resolveEnqueuePermission({ client, sessions, guildId, userId, adminRoleId }) {
+  const { member } = await fetchMember(client, guildId, userId);
+  const target = resolveEnqueueTarget(sessions, guildId, member);
+  if (!target && member?.voice?.channelId) {
+    const extended = resolveWebPermission({ member, session: null, adminRoleId: resolveAdminRoleId(guildId, adminRoleId) }).extended;
+    return { basic: true, extended, allowed: true, reason: null };
+  }
+  return resolvePermission({ client, sessions, guildId, userId, adminRoleId, member, target: target ?? null });
 }
 
 // Mirrors permissions.js#checkCommandAllowed's decision (admin-role bypass,
@@ -257,6 +278,9 @@ export function buildBotApi({
       reply.code(400).send({ error: 'guildId_and_userId_required' });
       return;
     }
+    if (request.query.intent === 'enqueue') {
+      return resolveEnqueuePermission({ client, sessions, guildId, userId, adminRoleId });
+    }
     return resolvePermission({ client, sessions, guildId, userId, adminRoleId });
   });
 
@@ -362,7 +386,10 @@ export function buildBotApi({
     }
 
     const { guild, member } = await fetchMember(client, guildId, userId);
-    const existing = resolveMemberSessionEntry(sessions, guildId, member);
+    // In a VC: the bot already there, else a new session from a free bot.
+    // Not in a VC: the guild's existing session (admins may feed it from
+    // anywhere; requireAllowed rejects everyone else).
+    const existing = resolveEnqueueTarget(sessions, guildId, member);
     if (existing) {
       const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play', member, target: existing });
       if (!permission) return;
@@ -385,7 +412,17 @@ export function buildBotApi({
       return;
     }
 
-    const session = await getOrCreateSessionFn({ guildId, guild, channel, recommendHooks });
+    const session = await joinFreeBot({
+      sessions,
+      guildId,
+      channelId: channel.id,
+      fallbackGuild: guild,
+      join: (picked) => getOrCreateSessionFn({ botId: picked.botId, guildId, guild: picked.guild ?? guild, textGuild: guild, channel, recommendHooks }),
+    });
+    if (!session) {
+      reply.code(409).send({ error: 'no_free_bot' });
+      return;
+    }
     return enqueueTracks(playback, guildId, session.key, tracks);
   });
 

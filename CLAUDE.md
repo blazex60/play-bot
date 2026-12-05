@@ -43,6 +43,8 @@ docker compose up --build
 | `src/discord/views.js` | 検索結果ボタン UI（ActionRowBuilder） |
 | `src/discord/commands/` | 16 個のスラッシュコマンド |
 | `src/discord/deploy.js` | スラッシュコマンド登録スクリプト |
+| `src/discord/botConfig.js` | `data/bots.json` の読み込み（Bot の一覧・役割・トークンの環境変数名） |
+| `src/discord/botPool.js` | ログイン中の Bot の一覧と、/play で空いている Bot を選ぶ処理 |
 | `src/discord/botApi.js` | Web process から呼ぶ loopback-only internal API |
 | `src/web/server/` | Fastify Web server、OAuth、SQLite-backed session/token/import routes |
 | `web/src/` | React dashboard UI |
@@ -125,11 +127,12 @@ resolveAudioStream(url) → yt-dlp stdout → ffmpeg s16le (PcmSource)
 - **ボーカル解析はステムから取る** — 曲の解析（BPM・ダウンビート・フレーズ）では Demucs を動かさない（`analyzeTrackFile` の `vocalActivity: 'deferred'`）。ステム分離が終わったら、分離した区間のボーカルと伴奏の音量からボーカルの有無を判定し、解析結果に後から反映して保存する（`analyzeVocalActivityFromStems` → `applyVocalActivity`）。反映されるまでは `analysisSource: 'none'` のままなので、ボーカルについて安全かどうかは「未確認」として扱われる。以前は realtime キューの 1 スレッドで Demucs を回していて、9 割の曲が 300 秒でタイムアウトし、解析そのものが切り替えに間に合っていなかった
 - **拍と小節の頭は Beat This! で取る** — GPU が使えるときは、曲全体を Beat This!（CPJKU、コードと重みは MIT）で解析する。常駐する Python のワーカーで動かすので、モデルの読み込みは 1 回だけで、1 曲 1〜2 秒で終わる（`src/audio/beatThis.js`、`src/audio/beat_this_worker.py`）。検出した拍には等間隔の格子を当てはめ、格子から外れた拍は捨てる。信頼度は、拍が格子にどれだけ乗っているかで決める（`src/audio/beatGrid.js`）。CPU のときや、ワーカーが 3 回続けて失敗したときは、aubio と低音域による小節の頭の推定に戻る（`BEAT_TRACKER` で切り替えられる）。aubio は本番の J-POP・ボカロで冒頭と末尾の BPM が 1.25〜1.5 倍ずれることがあり、小節の頭もほとんど見分けられていなかった。倍や半分のテンポで拍を取ることはあるが、切り替え側が 2 倍・0.5 倍として扱う。拍と小節の頭の信頼度は、冒頭と末尾で別々に保存し、切り替えでは出ていく曲の末尾と入ってくる曲の冒頭だけで判定する（`sideBeatConfidence` / `sideDownbeatConfidence`）
 - **自動再生はテンポの近い曲を優先する** — beatmix は 2 曲のテンポ差が 6% 以内でないと使えない。そのため自動再生では、関連曲の上位 5 件のうち、解析済みでテンポが合う最初の曲を選ぶ（`preferTempoCompatible`、`src/playback/autoplay.js`）。倍や半分のテンポは、小節の長さが合わず beatmix が断るので、合うとは扱わない（`isBeatmixTempoCompatible`）。解析がない曲や、1.5 秒以内に解析を取得できなかったときは、これまでどおり 1 位の曲を選ぶ。利用者が積んだキューの順番は変えない
+- **複数 Bot は 1 プロセスで動かす** — `data/bots.json`（Git 管理外。書き方は `bots.example.json`）に書いた Bot すべてに、1 つの `music-bot` プロセスからログインする。トークン本体は `.env` に置き、`bots.json` には環境変数名（`tokenEnv`）だけを書く。`role: "main"` はちょうど 1 つで id は `main`。スラッシュコマンドの受け付けと、Bot が自分から送る投稿（退出予告・自動再生の通知・おすすめ）はメイン Bot だけが行う。`role: "sub"` は VC に入って再生するだけ。/play（とダッシュボードからの投入）は、呼び出し元の VC に既にいる Bot を使い、いなければ `bots.json` の並び順で空いている Bot を選ぶ（`botPool.js` の `pickFreeBot`。サーバーに入っていない Bot や、その VC に接続・発言できない Bot は飛ばす）。再生セッションのキーは `<botId>:<guildId>`。サーバー設定・権限・再生履歴は全 Bot で共通。`bots.json` がなければ `DISCORD_TOKEN` のメイン Bot 1 台で、従来どおりに動く
 - **循環インポート防止** — `sessions.js` が共有状態を管理。`index.js` と `play.js` の双方向依存を排除
 
 ## シークレット管理
 
-- `DISCORD_TOKEN` / `CLIENT_ID` は必ず `.env` に書く
+- `DISCORD_TOKEN` / `CLIENT_ID` は必ず `.env` に書く。サブ Bot のトークン（`bots.json` の `tokenEnv` で指定した変数）も `.env` に書く
 - Web UI では `DISCORD_CLIENT_SECRET`, `GOOGLE_CLIENT_SECRET`, `WEB_SESSION_SECRET`, `BOT_API_TOKEN`, `MUSICBOT_TOKEN_ENC_KEY` も `.env` のみ
 - OAuth redirect URI は `PUBLIC_BASE_URL` から導出する。Discord だけ `DISCORD_OAUTH_REDIRECT` で明示 override 可能
 - ソースコードにシークレットを書かない

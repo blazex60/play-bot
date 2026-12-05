@@ -1,0 +1,7 @@
+{
+  "bots": [
+    { "id": "main", "role": "main", "label": "メイン", "tokenEnv": "DISCORD_TOKEN" },
+    { "id": "sub1", "role": "sub", "label": "サブ1", "tokenEnv": "DISCORD_TOKEN_SUB1" },
+    { "id": "sub2", "role": "sub", "label": "サブ2", "tokenEnv": "DISCORD_TOKEN_SUB2", "enabled": true }
+  ]
+}

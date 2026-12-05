@@ -59,7 +59,7 @@ export async function importEditRoutes(app, { db, botClient, searchYoutube } = {
       existing = getImportTrack(db, request.params.trackId)
       if (!existing) return reply.code(404).send({ error: 'import_track_not_found' })
 
-      await requireBotPermission({ botClient, guildId: existing.guild_id, userId: user.discordId })
+      await requireBotPermission({ botClient, guildId: existing.guild_id, userId: user.discordId, intent: 'enqueue' })
       // Replacing a match re-enqueues a track, same as /play.
       await requireCommandPermission({ botClient, guildId: existing.guild_id, userId: user.discordId, command: 'play' })
 

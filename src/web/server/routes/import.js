@@ -66,7 +66,7 @@ export async function importRoutes(app, { db, botClient, services } = {}) {
         return reply.code(400).send({ error: 'missing_import_request' })
       }
 
-      await requireBotPermission({ botClient, guildId, userId: user.discordId })
+      await requireBotPermission({ botClient, guildId, userId: user.discordId, intent: 'enqueue' })
       // Importing a playlist enqueues tracks the same as /play, so a user
       // denied that command must not be able to bypass it via import either.
       await requireCommandPermission({ botClient, guildId, userId: user.discordId, command: 'play' })
@@ -101,7 +101,9 @@ export async function importRoutes(app, { db, botClient, services } = {}) {
       }).catch((error) => {
         if (error.statusCode === 409 || error.status === 409 || error.code === 'user_not_in_voice') {
           error.statusCode = 409
-          error.publicMessage = '先にVCに参加してください'
+          error.publicMessage = error.body?.error === 'no_free_bot'
+            ? '空いているBotがありません。どれかのBotが退出してから、もう一度お試しください'
+            : '先にVCに参加してください'
         }
         throw error
       })
