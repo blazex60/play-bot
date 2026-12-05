@@ -5,11 +5,22 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { loadBotConfig } from './botConfig.js'
 
-const { DISCORD_TOKEN, CLIENT_ID } = process.env
+const { CLIENT_ID } = process.env
+
+// Commands belong to the main bot, whose token may come from a custom
+// tokenEnv in data/bots.json; resolve it the same way main.js does.
+let DISCORD_TOKEN
+try {
+  DISCORD_TOKEN = loadBotConfig().bots.find((bot) => bot.role === 'main')?.token
+} catch (err) {
+  console.error(err.message)
+  process.exit(1)
+}
 
 if (!DISCORD_TOKEN || !CLIENT_ID) {
-  console.error('DISCORD_TOKEN and CLIENT_ID must be set in .env')
+  console.error('The main bot token and CLIENT_ID must be set in .env')
   process.exit(1)
 }
 
