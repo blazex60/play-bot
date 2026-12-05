@@ -30,7 +30,11 @@ export default {
       return false
     }
     const channel = member.voice.channel
-    if (!checkSameVoiceChannel(interaction, resolveInteractionSession(interaction, sessions)?.session)) return false
+    const existing = resolveInteractionSession(interaction, sessions)
+    if (!checkSameVoiceChannel(interaction, existing?.session)) return false
+    // Reuse the bot already in the caller's VC; otherwise the main bot joins
+    // (picking a free sub bot comes with multi-bot login).
+    const botId = existing?.session?.botId
 
     // URL直接再生は play の表示設定に従ってdefer(ephemeralは defer 時点で
     // 固定され、後から followUp で覆せないため)。キーワード検索は常に
@@ -60,7 +64,7 @@ export default {
 
         let session
         try {
-          session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+          session = await getOrCreateSession({ botId, guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
         } catch (err) {
           await interaction.deleteReply().catch(() => {})
           await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
@@ -90,7 +94,7 @@ export default {
 
       let session
       try {
-        session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
+        session = await getOrCreateSession({ botId, guildId: interaction.guildId, guild: interaction.guild, channel, textChannelId: interaction.channelId, recommendHooks })
       } catch (err) {
         await interaction.deleteReply().catch(() => {})
         await sendVisibleFollowUp(interaction, `❌ VCへの接続に失敗しました: ${err.message}`, { flags: MessageFlags.Ephemeral })
@@ -149,7 +153,8 @@ export default {
         logSelect(false, 'blocked')
         return
       }
-      if (!checkSameVoiceChannel(buttonInteraction, resolveInteractionSession(buttonInteraction, sessions)?.session)) {
+      const clickExisting = resolveInteractionSession(buttonInteraction, sessions)
+      if (!checkSameVoiceChannel(buttonInteraction, clickExisting?.session)) {
         logSelect(false, 'not_in_voice')
         return
       }
@@ -181,7 +186,7 @@ export default {
       }
       let session
       try {
-        session = await getOrCreateSession({ guildId: interaction.guildId, guild: interaction.guild, channel: liveChannel, textChannelId: interaction.channelId, recommendHooks })
+        session = await getOrCreateSession({ botId: clickExisting?.session?.botId, guildId: interaction.guildId, guild: interaction.guild, channel: liveChannel, textChannelId: interaction.channelId, recommendHooks })
       } catch (err) {
         await interaction.followUp({ content: `❌ VCへの接続に失敗しました: ${err.message}`, flags: MessageFlags.Ephemeral })
         logSelect(false, err.message)

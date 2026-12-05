@@ -86,12 +86,21 @@ async function fetchMember(client, guildId, userId) {
   return { guild, member };
 }
 
-async function resolvePermission({ client, sessions, guildId, userId, adminRoleId }) {
+// The session a Web caller addresses: the bot in their VC, else the guild's
+// first session (which the VC check then rejects unless they're an admin).
+function resolveMemberSessionEntry(sessions, guildId, member) {
+  return resolveGuildSessionEntry(sessions, guildId, member?.voice?.channelId ?? null);
+}
+
+// target (optional) pins the permission check to the session the caller is
+// about to mutate, so authorization and mutation always see the same bot.
+async function resolvePermission({ client, sessions, guildId, userId, adminRoleId, member = null, target }) {
   const effectiveAdminRoleId = resolveAdminRoleId(guildId, adminRoleId);
-  const { member } = await fetchMember(client, guildId, userId);
+  if (!member) ({ member } = await fetchMember(client, guildId, userId));
+  const session = target !== undefined ? target?.session : resolveMemberSessionEntry(sessions, guildId, member)?.session;
   return resolveWebPermission({
     member,
-    session: resolveGuildSessionEntry(sessions, guildId, member?.voice?.channelId ?? null)?.session,
+    session,
     adminRoleId: effectiveAdminRoleId,
   });
 }
@@ -122,26 +131,32 @@ function requireBodyUserId(request, reply) {
   return userId;
 }
 
-// Returns the guild's session as { key, session }, or replies 404.
-function requireSession(sessions, guildId, reply) {
-  const entry = resolveGuildSessionEntry(sessions, guildId, null);
-  if (!entry) {
+// Returns { target: { key, session }, member } for the session the caller
+// addresses (the bot in their VC, else the guild's first), or replies 404.
+async function requireSession({ client, sessions, guildId, userId, reply }) {
+  if (!resolveGuildSessionEntry(sessions, guildId, null)) {
     reply.code(404).send({ error: 'session_not_found' });
     return null;
   }
-  return entry;
+  const { member } = await fetchMember(client, guildId, userId);
+  const target = resolveMemberSessionEntry(sessions, guildId, member);
+  if (!target) {
+    reply.code(404).send({ error: 'session_not_found' });
+    return null;
+  }
+  return { target, member };
 }
 
 // command is optional: when given, this also enforces the per-command
 // allow/deny matrix (same one Discord slash commands go through), so a
 // denied command can't be reached via any HTTP action that maps to it.
-async function requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command }) {
-  const permission = await resolvePermission({ client, sessions, guildId, userId, adminRoleId });
+async function requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command, member = null, target }) {
+  const permission = await resolvePermission({ client, sessions, guildId, userId, adminRoleId, member, target });
   if (!permission.allowed) {
     reply.code(403).send({ error: 'forbidden', permission });
     return null;
   }
-  if (command && !(await resolveCommandAllowed({ client, guildId, userId, command, adminRoleId }))) {
+  if (command && !(await resolveCommandAllowed({ client, guildId, userId, command, adminRoleId, member }))) {
     reply.code(403).send({ error: 'forbidden', reason: 'command_denied' });
     return null;
   }
@@ -279,9 +294,10 @@ export function buildBotApi({
       return { ok: true, state: serializeSession(playback, guildId, guildSessionKey(guildId)) };
     }
 
-    const target = requireSession(sessions, guildId, reply);
-    if (!target) return;
-    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: action });
+    const resolved = await requireSession({ client, sessions, guildId, userId, reply });
+    if (!resolved) return;
+    const { target, member } = resolved;
+    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: action, member, target });
     if (!permission) return;
 
     switch (action) {
@@ -307,10 +323,11 @@ export function buildBotApi({
     const userId = requireBodyUserId(request, reply);
     if (!userId) return;
     const guildId = request.params.guildId;
-    const target = requireSession(sessions, guildId, reply);
-    if (!target) return;
+    const resolved = await requireSession({ client, sessions, guildId, userId, reply });
+    if (!resolved) return;
+    const { target, member } = resolved;
     const action = request.params.action;
-    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'queue' });
+    const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'queue', member, target });
     if (!permission) return;
 
     if (action === 'remove') {
@@ -337,14 +354,14 @@ export function buildBotApi({
       return;
     }
 
-    const existing = resolveGuildSessionEntry(sessions, guildId, null);
+    const { guild, member } = await fetchMember(client, guildId, userId);
+    const existing = resolveMemberSessionEntry(sessions, guildId, member);
     if (existing) {
-      const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play' });
+      const permission = await requireAllowed({ client, sessions, guildId, userId, adminRoleId, reply, command: 'play', member, target: existing });
       if (!permission) return;
       return enqueueTracks(playback, guildId, existing.key, tracks);
     }
 
-    const { guild, member } = await fetchMember(client, guildId, userId);
     // No live session yet means requireAllowed's VC/admin check above never
     // ran for this branch either — but 'play' being denied must still block
     // starting a brand new session the same way it blocks adding to an

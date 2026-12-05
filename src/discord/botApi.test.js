@@ -491,3 +491,37 @@ test('GET /command-permission requires guildId, userId, and command', async () =
     assert.equal(response.statusCode, 400);
   });
 });
+
+test('bot API control with two bots in the guild acts on the bot in the caller VC, not the first one', async () => {
+  const main = { ...makeSession({ channelId: 'voice-1', key: 'main:guild-1' }), guildId: 'guild-1' };
+  const sub = { ...makeSession({ channelId: 'voice-2', key: 'sub1:guild-1' }), guildId: 'guild-1' };
+  const sessions = new Map([[main.key, main], [sub.key, sub]]);
+  await withApp({ sessions, members: [makeMember({ channelId: 'voice-2' })] }, async app => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/control/guild-1/pause',
+      headers: authHeaders(),
+      payload: { userId: 'user-1' },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(sub.player.calls, ['pause']);
+    assert.deepEqual(main.player.calls, []);
+  });
+});
+
+test('bot API control rejects a non-admin who is in neither bot VC', async () => {
+  const main = { ...makeSession({ channelId: 'voice-1', key: 'main:guild-1' }), guildId: 'guild-1' };
+  const sub = { ...makeSession({ channelId: 'voice-2', key: 'sub1:guild-1' }), guildId: 'guild-1' };
+  const sessions = new Map([[main.key, main], [sub.key, sub]]);
+  await withApp({ sessions, members: [makeMember({ channelId: 'voice-9' })] }, async app => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/control/guild-1/pause',
+      headers: authHeaders(),
+      payload: { userId: 'user-1' },
+    });
+    assert.equal(response.statusCode, 403);
+    assert.deepEqual(main.player.calls, []);
+    assert.deepEqual(sub.player.calls, []);
+  });
+});
